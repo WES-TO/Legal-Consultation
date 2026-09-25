@@ -5,7 +5,7 @@
  * 字段写错编译期就报，比对着文档看可靠 —— 后端改了接口，这里会立刻红。
  */
 
-export type ModeKey = 'civil' | 'criminal'
+export type ModeKey = 'civil' | 'criminal' | 'procedure'
 export type RequestedMode = 'auto' | ModeKey
 
 /** 要件三态。unclear = 用户没说、无从判断（不是"不成立"） */

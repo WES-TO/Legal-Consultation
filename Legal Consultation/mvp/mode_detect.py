@@ -61,15 +61,39 @@ CIVIL = (
     "商标", "抢注", "专利", "著作权", "版权", "股权", "股东",
 )
 
+# 程序信号（《刑事诉讼法》那一档）。
+#
+# ⚠️ 判"程序问题"和判"刑事问题"**不是一回事**：
+#   「我哥被刑拘了能取保候审吗」要的是"能不能办、找谁办、多长期限"（程序），
+#   而「甲抢劫乙怎么判」要的是"构成什么罪"（实体）。
+#   前者套四要件会得出「犯罪主体：✅满足」这种对用户毫无用处的废话。
+#
+# 这里的词刻意选**程序特有的**：问程序的人一定会用到它们，
+# 而单纯问定罪的人通常不会。像"逮捕""拘留"这种两边都沾的，
+# 仍然留在 STRONG_CRIME 里（不搬走，免得动到既有判定），
+# 程序分靠"程序专属词 + 实体分不占优"来赢 —— 见 detect() 的比较。
+STRONG_PROC = (
+    # 强制措施与程序动作
+    "取保候审", "取保", "保释", "刑拘", "刑事拘留", "批捕", "批准逮捕",
+    "看守所", "羁押", "超期羁押", "变更强制措施", "强制措施",
+    # 诉讼阶段与文书
+    "立案", "侦查", "审查起诉", "不起诉", "退回补充侦查", "提起公诉",
+    "会见", "辩护人", "法律援助", "上诉", "抗诉", "再审", "申诉",
+    # 程序性问法
+    "诉讼程序", "走什么程序", "程序上", "怎么办手续", "取保吗",
+    "批捕了吗", "多久能出来", "什么时候能出来", "关多久",
+)
+
 _STRONG_W = 3
 _WEAK_W = 1
 _CIVIL_W = 2
+_PROC_W = 3
 
 
 @dataclass(frozen=True)
 class Decision:
-    mode: str          # "civil" | "criminal"
-    score: int         # 刑事得分 - 民事得分
+    mode: str          # "civil" | "criminal" | "procedure"
+    score: int         # 胜出者的得分（与次高分之差，见 detect）
     reason: str        # 人类可读的判定依据（要打印给用户看）
 
     def flip(self) -> "Decision":
@@ -78,17 +102,28 @@ class Decision:
 
 
 def detect(query: str) -> Decision:
-    """按关键词加权判定模式。"""
+    """按关键词加权判定模式（三选一：民事 / 刑事 / 程序）。"""
     q = query or ""
 
     strong = [w for w in STRONG_CRIME if w in q]
     weak = [w for w in WEAK_CRIME if w in q]
     civil = [w for w in CIVIL if w in q]
+    proc = [w for w in STRONG_PROC if w in q]
 
     c_score = len(strong) * _STRONG_W + len(weak) * _WEAK_W
     v_score = len(civil) * _CIVIL_W
-    diff = c_score - v_score
+    p_score = len(proc) * _PROC_W
 
+    # 程序判定放在最前，且要求**严格高于**实体分：
+    # 「甲抢劫乙，能取保候审吗」这种既有实体又有程序的问题，
+    # 实体信号往往更强，此时仍应按刑事走（先把罪定了才谈程序）。
+    # 只有程序信号确实占优时，才认定用户问的是程序。
+    if p_score and p_score > c_score and p_score > v_score:
+        hits = "、".join(proc[:4])
+        return Decision("procedure", p_score - max(c_score, v_score),
+                        f"程序信号 {hits}")
+
+    diff = c_score - v_score
     if diff > 0:
         hits = "、".join((strong + weak)[:4])
         return Decision("criminal", diff,
@@ -101,32 +136,39 @@ def detect(query: str) -> Decision:
     return Decision("civil", 0, "未检出明显信号，默认按民事处理")
 
 
-def refine_by_retrieval(decision: Decision, *, civil_ok: bool, criminal_ok: bool) -> Decision:
+def refine_by_retrieval(decision: Decision, *, ok: dict[str, bool]) -> Decision:
     """用检索结果作第二意见。
 
     关键词是字面匹配，遇到「商标被抢注」这类会失手（"被抢注"含"被抢"）；
     而检索闸门衡量的是"这个库里到底有没有对得上的条文"，更接近事实。
 
-    civil_ok / criminal_ok 由调用方用各自的 Retriever 跑一次得到。
+    `ok` 由调用方对**每个模式**各跑一次 Retriever 得到，
+    形如 `{"civil": True, "criminal": False, "procedure": True}`。
+    （原先是 `civil_ok` / `criminal_ok` 两个位置参数，
+     加到三个模式后位置参数会越写越长、调用点还容易传错顺序，改成字典。）
 
     三种情形：
-    - 判定的那边查得到     → 维持原判
-    - 判定的那边查不到、另一边查得到 → 改判
-    - **两边都查不到 → 一律回落民事**。
-      刑事是"更重"的判断，两边都没把握时不该把它送给用户；
+    - 判定的那边查得到               → 维持原判
+    - 判定的那边查不到、另一边查得到 → 改判到**那个**模式
+    - **一个都查不到 → 一律回落民事**。
+      刑事/程序是"更重"的判断，都没把握时不该把它送给用户；
       回落民事后闸门照样会拒答，用户看到的是"库未覆盖"，
       比一个错误的"刑事"标签诚实得多。
     """
-    if not civil_ok and not criminal_ok:
-        if decision.mode == "criminal":
+    if not any(ok.values()):
+        if decision.mode != "civil":
             return Decision("civil", 0,
-                            f"原判刑事（{decision.reason}），但两个库都未覆盖，回落民事")
+                            f"原判{decision.mode}（{decision.reason}），但各库都未覆盖，回落民事")
         return decision
 
-    if decision.mode == "civil":
-        if not civil_ok and criminal_ok:
-            return decision.flip()
-    else:
-        if not criminal_ok and civil_ok:
-            return decision.flip()
+    if ok.get(decision.mode):
+        return decision          # 判定那边查得到，维持
+
+    # 判定那边查不到 —— 改判到**唯一**查得到的那个。
+    # 多个都能查到时不改（信息不足以二选一，维持原判更诚实）。
+    winners = [m for m, v in ok.items() if v]
+    if len(winners) == 1:
+        w = winners[0]
+        return Decision(w, -decision.score,
+                        f"检索第二意见改判（原判 {decision.mode}，该库查不到而 {w} 查得到）")
     return decision

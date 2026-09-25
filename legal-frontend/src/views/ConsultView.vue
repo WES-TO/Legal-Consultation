@@ -64,6 +64,7 @@ function pick(q: string) {
           <el-option label="自动判定" value="auto" />
           <el-option label="民事" value="civil" />
           <el-option label="刑事" value="criminal" />
+          <el-option label="程序" value="procedure" />
         </el-select>
         <el-select v-model="store.model" style="width: 190px">
           <el-option label="默认模型" value="" />

@@ -61,7 +61,7 @@ _GPU = asyncio.Semaphore(1)
 # --------------------------------------------------------------------------
 class AnalyseRequest(BaseModel):
     query: str = Field(..., min_length=1, description="用户的法律问题")
-    mode: Literal["auto", "civil", "criminal"] = "auto"
+    mode: Literal["auto", "civil", "criminal", "procedure"] = "auto"
     model: str | None = Field(None, description="覆盖默认模型，如 qwen2.5:3b-instruct")
     seed: int | None = Field(None, description="采样种子（注意：带 JSON Schema 时无效，见 config.SEED）")
     save_report: bool = True

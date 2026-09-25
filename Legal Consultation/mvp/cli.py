@@ -82,7 +82,7 @@ def _pick_mode(
     retrievers: dict[str, Retriever],
     forced: str | None,
 ) -> tuple[modes.Mode, mode_detect.Decision]:
-    """决定这次走民事还是刑事。
+    """决定这次走民事 / 刑事 / 程序。
 
     forced 非空时不猜，直接用用户指定的模式（但照样打印一行说明）。
     """
@@ -91,20 +91,18 @@ def _pick_mode(
         return m, mode_detect.Decision(m.key, 0, f"由 --mode {forced} 指定")
 
     d = mode_detect.detect(query)
-    # 第二意见：判定的那边检索不出来、另一边出得来，就改判。
+    # 第二意见：判定的那边检索不出来、别处出得来，就改判。
     # 关键词是字面匹配，「商标被抢注」这类会失手；检索闸门更接近事实。
-    try:
-        civil_ok = bool(retrievers["civil"].search(query))
-    except KeyError:
-        civil_ok = False
-    try:
-        criminal_ok = bool(retrievers["criminal"].search(query))
-    except KeyError:
-        criminal_ok = False
-    d = mode_detect.refine_by_retrieval(d, civil_ok=civil_ok, criminal_ok=criminal_ok)
+    # 每个**已加载**的模式都跑一次，未加载的记为 False（不影响判定）。
+    ok = {
+        key: bool(r.search(query))
+        for key, r in retrievers.items()
+    }
+    d = mode_detect.refine_by_retrieval(d, ok=ok)
 
     if d.mode not in retrievers:      # 该模式的库没加载成功
-        d = mode_detect.Decision("civil", d.score, d.reason + "（刑事库不可用，回落民事）")
+        d = mode_detect.Decision(
+            "civil", d.score, d.reason + f"（{d.mode} 库不可用，回落民事）")
     return modes.get(d.mode), d
 
 

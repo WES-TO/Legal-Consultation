@@ -42,9 +42,21 @@ def render(
     mode=None,
     limitation=None,
 ) -> str:
-    """按模式分派。mode 为空时按民事处理，保证既有调用点行为不变。"""
-    if mode is not None and getattr(mode, "kind", "civil") == "criminal":
+    """按模式分派。mode 为空时按民事处理，保证既有调用点行为不变。
+
+    ⚠️ 新增模式**必须在这里登记**，否则会静默落到 `render_civil` ——
+    生成一份标题写着"法律咨询意见"、结构是民事六节的报告。
+    程序模式刚接上时就踩过这个：检索明明走的刑诉法库，
+    报告却按"大前提—小前提—要件涵摄"排，节标题全不对。
+    """
+    kind = getattr(mode, "kind", "civil") if mode is not None else "civil"
+    if kind == "criminal":
         return render_criminal(
+            query, analysis, cited, rules, meta,
+            verdict_note=verdict_note, mode=mode,
+        )
+    if kind == "procedure":
+        return render_procedure(
             query, analysis, cited, rules, meta,
             verdict_note=verdict_note, mode=mode,
         )
@@ -460,6 +472,171 @@ def render_criminal(
     # ---------- 八 需补充的信息 ----------
     need = analysis.get("need_to_ask") or []
     L.append("\n## 八、需要您补充的信息\n")
+    if need:
+        for i, q in enumerate(need, 1):
+            L.append(f"{i}. {q}")
+    else:
+        L.append("_暂无需补充。_")
+
+    # ---------- 校验与免责 ----------
+    L.append("\n---\n")
+    if verdict_note:
+        L.append(f"> 🔒 **校验闸门**：{verdict_note}\n")
+    L.append(f"> ⚠️ **免责声明**：{disclaimer}\n")
+
+    return "\n".join(L)
+
+
+# ---------------------------------------------------------------------------
+# 程序：法定条件 + 阶段 + 期限
+# ---------------------------------------------------------------------------
+def render_procedure(
+    query: str,
+    analysis: dict,
+    cited: list[Norm],
+    rules: RuleResult,
+    meta: dict,
+    *,
+    verdict_note: str | None = None,
+    mode=None,
+) -> str:
+    """刑事程序报告。结构与民事/刑事都不同：法定条件 + 程序阶段 + 期限。
+
+    ⚠️ 这一档**不做犯罪构成分析**。用户问「我哥被刑拘了能取保候审吗」，
+    要的是"能不能办、找谁办、多长期限"，不是"构成什么罪"——
+    套四要件会得出「犯罪主体：✅满足」这种对用户毫无用处的废话。
+
+    同样坚持「报告由代码写，不由模型写」：模型只填判断字段。
+    期限也**只抄法条明文**，不让模型推算日期（算日期是代码的活，
+    见 mvp/limitation.py；模型算日期实测会错）。
+    """
+    disclaimer = getattr(mode, "disclaimer", None) or config.DISCLAIMER
+    title = getattr(mode, "report_title", None) or "# 刑事诉讼程序意见"
+
+    L: list[str] = []
+    L.append(title)
+    L.append(_header(meta))
+    L.append("\n---\n")
+
+    # ---------- 〇 咨询内容 ----------
+    L.append("## 〇、咨询内容\n")
+    L.append("> " + (query or "").replace("\n", "\n> "))
+    L.append("")
+
+    # ---------- 一 大前提 ----------
+    L.append("\n## 一、大前提：刑事诉讼法条文\n")
+    L.append("> 以下条文由系统从法条库检索并**原文引用，非模型生成**。\n")
+    if cited:
+        for n in cited:
+            L.append(f"**{n.cite()}**　`{n.id}`")
+            L.append(f"\n> {n.text}\n")
+    else:
+        L.append("_未检索到直接适用的程序条文。_\n")
+
+    # ---------- 二 案件事实 ----------
+    L.append("\n## 二、案件事实\n")
+    facts = analysis.get("facts") or []
+    if facts:
+        L.append("| 编号 | 事实 | 类型 |")
+        L.append("|---|---|---|")
+        for f in facts:
+            L.append(
+                f"| {_cell(f.get('id'))} | {_cell(f.get('text'))} | {_cell(f.get('aspect'))} |"
+            )
+    else:
+        L.append("_未能提取出结构化事实，请补充描述。_")
+    L.append("")
+    L.append(f"**程序阶段**：{_cell(analysis.get('stage')) or '不确定'}"
+             f"　|　**有权机关**：{_cell(analysis.get('authority')) or '需向办案机关确认'}")
+
+    # ---------- 三 法定条件 ----------
+    L.append("\n## 三、法定条件分析\n")
+    L.append("> 把引用条文的适用条件逐条拆开判定。**这些不是犯罪构成要件**，"
+             "而是「能不能适用这一条」的条件。\n")
+    els = analysis.get("elements") or []
+    if els:
+        L.append("| 法条 | 适用条件 | 是否满足 | 依据事实 | 说明 |")
+        L.append("|---|---|---|---|---|")
+        for e in els:
+            n = next((x for x in cited if x.id == e.get("norm_id")), None)
+            cite = n.cite() if n else (e.get("norm_id") or "")
+            fr = "、".join(e.get("facts") or []) or "—"
+            met = e.get("met", "")
+            L.append(
+                f"| {_cell(cite)} | {_cell(e.get('element'))} | "
+                f"{MET_ICON.get(met, _cell(met))} | {_cell(fr)} | {_cell(e.get('why'))} |"
+            )
+        L.append("")
+        L.append("> 条件出现**不成立（❌ no）**才否定该条的适用；"
+                 "标注「存疑」属事实未明，**不等于不满足**，需补充核实。")
+    else:
+        L.append("_未拆解出适用条件。_")
+
+    L.extend(_derived_verdicts(analysis, cited))
+
+    # ---------- 四 期限 ----------
+    L.append("\n## 四、相关期限\n")
+    dead = analysis.get("deadlines") or []
+    if dead:
+        L.append("| 事项 | 期限 | 依据 |")
+        L.append("|---|---|---|")
+        for d in dead:
+            L.append(f"| {_cell(d.get('item'))} | {_cell(d.get('period'))} | "
+                     f"{_cell(d.get('basis'))} |")
+        L.append("")
+        L.append("> ⚠️ 上表**只抄法条明文规定的期间**，不是对本案日期的推算。"
+                 "具体到本案什么时候届满，要看文书送达日、起算规则与节假日顺延，"
+                 "**请以办案机关的通知或律师的计算为准**。")
+    else:
+        L.append("_引用条文中未含明文期限。_")
+
+    # ---------- 五 争议焦点与矛盾 ----------
+    L.append("\n## 五、争议焦点与事实矛盾\n")
+    issues = analysis.get("issues") or []
+    if issues:
+        L.append("### （一）争议焦点\n")
+        for i, it in enumerate(issues, 1):
+            L.append(f"{i}. **{it.get('question', '')}**")
+            if it.get("side_a"):
+                L.append(f"   - 一方立场：{it['side_a']}")
+            if it.get("side_b"):
+                L.append(f"   - 另一方立场：{it['side_b']}")
+        L.append("")
+
+    L.append("### （二）事实矛盾\n")
+    if rules.contradictions:
+        L.append("| 类型 | 内容 | 严重度 | 来源 |")
+        L.append("|---|---|---|---|")
+        for c in rules.contradictions:
+            flag = " ⚠️" if c.must_disclose() else ""
+            L.append(
+                f"| {_cell(c.kind)} | {_cell(c.detail)} | {c.severity:.2f}{flag} | {_cell(c.source)} |"
+            )
+    else:
+        L.append("_规则引擎未检出显性矛盾。这不代表不存在，仍需人工核查。_")
+
+    if rules.to_prove:
+        L.append("\n### （三）待核实事项\n")
+        for t in rules.to_prove:
+            L.append(f"- {t}")
+
+    # ---------- 六 结论 ----------
+    L.append("\n## 六、结论\n")
+    conclusion = (analysis.get("conclusion") or "").strip()
+    if conclusion:
+        L.append(f"**{conclusion}**\n")
+    else:
+        L.append(_no_conclusion_note(verdict_note))
+    if analysis.get("if_not"):
+        L.append(f"\n**条件分支**：{analysis['if_not']}\n")
+    if conclusion:
+        L.append(f"\n**判断把握**：{analysis.get('confidence', '—')}\n")
+    else:
+        L.append("\n**判断把握**：已撤回（结论未通过校验，不评价把握）\n")
+
+    # ---------- 七 需补充的信息 ----------
+    need = analysis.get("need_to_ask") or []
+    L.append("\n## 七、需要您补充的信息\n")
     if need:
         for i, q in enumerate(need, 1):
             L.append(f"{i}. {q}")

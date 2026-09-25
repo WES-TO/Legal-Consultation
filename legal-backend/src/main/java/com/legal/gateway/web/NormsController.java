@@ -41,7 +41,8 @@ public class NormsController {
     /** mode → 库文件名。与 Python 侧 mvp/modes.py 的 norms_file 对应 */
     private static final Map<String, String> FILES = Map.of(
         "civil", "articles.jsonl",
-        "criminal", "criminal.jsonl"
+        "criminal", "criminal.jsonl",
+        "procedure", "procedure_criminal.jsonl"
     );
 
     private final LegalProperties props;

@@ -1,0 +1,85 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "text": { "type": "string" },
+          "aspect": {
+            "type": "string",
+            "enum": ["程序事实", "当事人身份", "时间节点", "办案机关行为", "强制措施", "争议焦点", "其他"]
+          }
+        },
+        "required": ["id", "text", "aspect"]
+      }
+    },
+    "cited_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+
+    "elements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "norm_id": { "type": "string" },
+          "element": { "type": "string" },
+          "met": { "type": "string", "enum": ["yes", "no", "unclear"] },
+          "why": { "type": "string" },
+          "facts": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["norm_id", "element", "met", "why"]
+      }
+    },
+
+    "stage": { "type": "string" },
+    "authority": { "type": "string" },
+
+    "deadlines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item": { "type": "string" },
+          "period": { "type": "string" },
+          "basis": { "type": "string" }
+        },
+        "required": ["item", "period"]
+      }
+    },
+
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": { "type": "string" },
+          "side_a": { "type": "string" },
+          "side_b": { "type": "string" }
+        },
+        "required": ["question"]
+      }
+    },
+
+    "conclusion": { "type": "string" },
+    "if_not": { "type": "string" },
+    "need_to_ask": { "type": "array", "items": { "type": "string" } },
+    "confidence": { "type": "string", "enum": ["高", "中", "低"] }
+  },
+  "required": [
+    "facts",
+    "cited_ids",
+    "elements",
+    "stage",
+    "authority",
+    "deadlines",
+    "issues",
+    "conclusion",
+    "need_to_ask",
+    "confidence"
+  ]
+}

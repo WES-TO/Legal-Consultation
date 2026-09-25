@@ -45,6 +45,7 @@ async function run() {
             <el-option label="自动" value="auto" />
             <el-option label="民事" value="civil" />
             <el-option label="刑事" value="criminal" />
+            <el-option label="程序" value="procedure" />
           </el-select>
           <el-button type="primary" :loading="loading" @click="run">检索</el-button>
         </template>

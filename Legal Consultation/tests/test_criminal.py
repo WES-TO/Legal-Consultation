@@ -171,19 +171,23 @@ def test_render(r: Retriever) -> None:
     print(f"\n📄 刑事自检报告已写入：{out}")
 
 
-def _decide(q: str, civil: Retriever, criminal: Retriever) -> mode_detect.Decision:
+def _decide(q: str, retrievers: dict) -> mode_detect.Decision:
     """复现 CLI 的完整判定：关键词打分 + 检索第二意见。
 
     两者缺一不可 —— 关键词层对「别人先动手我反击」（不含"正当防卫"）
     和「商标被抢注」（含"被抢"）都会判错，靠检索层纠正回来。
     测试必须走完整路径，否则测的是一个线上不存在的简化版。
+
+    ⚠️ 三个模式都要跑检索 —— 第二意见是"判定的那边查不到、别处查得到就改判"，
+    漏跑一个模式会让判定结果与线上不一致。
     """
     d = mode_detect.detect(q)
     return mode_detect.refine_by_retrieval(
-        d, civil_ok=bool(civil.search(q)), criminal_ok=bool(criminal.search(q)))
+        d, ok={k: bool(r.search(q)) for k, r in retrievers.items()})
 
 
 def test_mode_detect(civil: Retriever, criminal: Retriever) -> None:
+    rets = {"civil": civil, "criminal": criminal}
     cases = [
         ("甲开车在地下车库撞死一个保洁阿姨，如何定性", "criminal"),
         ("醉驾会判多久", "criminal"),
@@ -200,8 +204,25 @@ def test_mode_detect(civil: Retriever, criminal: Retriever) -> None:
         ("我买的房子漏水", "civil"),
     ]
     for q, expect in cases:
-        d = _decide(q, civil, criminal)
+        d = _decide(q, rets)
         ck(f"模式判定 {expect}：{q[:16]}", d.mode == expect, d.reason)
+
+    # ---- 程序档：问"程序上怎么办"的必须进 procedure，而不是 criminal ----
+    # 这几条以前全部落到 criminal（`取保候审`/`逮捕` 都在 STRONG_CRIME 里），
+    # 然后被刑事库拒答 —— 因为取保候审/拘留/逮捕都在刑诉法里，刑法库一条没有。
+    proc = Retriever(modes.get("procedure").norms_file,
+                     tuning=modes.get("procedure").tuning)
+    rets_proc = {"civil": civil, "criminal": criminal, "procedure": proc}
+    for q in ("我哥被刑拘了能取保候审吗", "我弟弟被抓了，能不能保释出来",
+              "请律师能不能会见", "检察院不起诉是什么意思"):
+        d = _decide(q, rets_proc)
+        ck(f"模式判定 procedure：{q[:16]}", d.mode == "procedure", d.reason)
+
+    # 反向：纯定罪的不能因为顺带提了句程序就改判 —— 实体优先
+    for q in ("甲抢劫乙，怎么判", "他偷了我手机"):
+        d = _decide(q, rets_proc)
+        ck(f"模式判定 criminal（不被程序词抢走）：{q[:14]}",
+           d.mode == "criminal", d.reason)
 
 
 def test_derive_charge(r: Retriever) -> None:
