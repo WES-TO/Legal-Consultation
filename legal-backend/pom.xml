@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+                             https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!--
+    法律咨询系统 · Java 网关
+
+    ★ 它只做三件事：转发字节、聚合健康、读文件。
+      所有业务逻辑仍在 Python（B:\demo\Legal Consultation\api.py + mvp/）。
+
+    ⚠️ 关于依赖：本地仓库（D:\Java Component\...\.m2\repository）里
+      · spring-boot-starter-parent:4.1.0   ✅ 有
+      · spring-boot-starter-test:4.1.0     ✅ 有
+      · spring-boot-starter-web:4.1.0      ❌ **没有**（只有到 4.0.7）
+      · spring-boot-starter-validation     ❌ **完全没有**
+    所以首次构建要联网下几个包（阿里云镜像已配好）。
+    《技术栈与实施方案.md》说"几乎不用下载"只对了一半。
+  -->
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.1.0</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>com.legal</groupId>
+  <artifactId>gateway</artifactId>
+  <version>1.0.0</version>
+  <name>legal-gateway</name>
+  <description>法律咨询系统 Java 网关（SSE 透传 + 健康聚合 + 报告存档）</description>
+
+  <properties>
+    <java.version>25</java.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <dependencies>
+    <!-- 唯一的功能性依赖。没有 JPA / MyBatis / Redis / Security / WebClient —— 项目一贯取舍。 -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-validation</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-test</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>

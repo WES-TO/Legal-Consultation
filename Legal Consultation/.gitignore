@@ -1,0 +1,20 @@
+# 虚拟环境与缓存
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 运行时产物（法条库与提示词要提交，这些不要）
+artifacts/*
+!artifacts/.gitkeep
+logs/*
+!logs/.gitkeep
+out/*
+!out/.gitkeep
+
+# 本地配置
+.env
+
+# IDE（PyCharm 的 .idea 建议提交，但至少别提交用户私有配置）
+.idea/workspace.xml
+.idea/shelf/

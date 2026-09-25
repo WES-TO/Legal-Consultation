@@ -1,0 +1,239 @@
+/**
+ * API 契约的可执行版本。
+ *
+ * 这些类型和 `B:\demo\Legal Consultation\api.py` 一一对应。
+ * 字段写错编译期就报，比对着文档看可靠 —— 后端改了接口，这里会立刻红。
+ */
+
+export type ModeKey = 'civil' | 'criminal'
+export type RequestedMode = 'auto' | ModeKey
+
+/** 要件三态。unclear = 用户没说、无从判断（不是"不成立"） */
+export type Met = 'yes' | 'no' | 'unclear'
+
+export interface Norm {
+  id: string
+  law: string
+  short: string
+  no: string
+  text: string
+  num: number | null
+  hierarchy: string
+  status: string
+  tags: string[]
+  effective_from: string | null
+  source: string | null
+  /** 刑事条文自带罪名，如「交通肇事罪」；民事为 null */
+  charge: string | null
+  /** 关联条文 id（如交通肇事罪 → 道交法「道路」定义） */
+  related?: string[]
+  /** 检索分数，retrieved[] / cited[] / candidates[] 里才有 */
+  score?: number
+  /** 探针接口专用：这条是否过了门槛 */
+  over_threshold?: boolean
+}
+
+export interface Fact {
+  id: string
+  text: string
+  aspect: string
+}
+
+export interface Element {
+  norm_id: string
+  element: string
+  met: Met
+  why: string
+  facts?: string[]
+}
+
+export interface Issue {
+  question: string
+  side_a?: string
+  side_b?: string
+}
+
+export interface PossibleCharge {
+  charge: string
+  norm_id?: string
+  reason: string
+}
+
+export interface Sentencing {
+  factor: string
+  direction: string
+  basis?: string
+}
+
+export interface Analysis {
+  facts: Fact[]
+  cited_ids: string[]
+  elements: Element[]
+  issues: Issue[]
+  conclusion: string
+  if_not?: string
+  need_to_ask: string[]
+  confidence: '高' | '中' | '低'
+  // ---- 刑事特有 ----
+  /** 由要件表**推导**得出，不是模型填的 */
+  charge?: string
+  possible_charges?: PossibleCharge[]
+  sentencing?: Sentencing[]
+}
+
+export interface Verdict {
+  passed: boolean
+  violations: string[]
+  summary: string
+}
+
+export interface Contradiction {
+  kind: string
+  detail: string
+  severity: number
+  source: string
+  must_disclose: boolean
+}
+
+export interface RuleResult {
+  contradictions: Contradiction[]
+  to_prove: string[]
+  unilateral: string[]
+}
+
+export interface RunMeta {
+  elapsed_s: number
+  eval_count: number
+  prompt_eval_count: number
+  tok_per_s: number | null
+  model: string
+  done_reason: string
+  seed: number | null
+  retried?: boolean
+}
+
+export interface AnalyseResult {
+  query: string
+  mode: ModeKey
+  mode_label: string
+  mode_reason: string
+  model: string
+  meta: RunMeta
+  retrieved: Norm[]
+  cited: Norm[]
+  analysis: Analysis
+  verdict: Verdict
+  rules: RuleResult
+  markdown: string
+  report_file: string | null
+  disclaimer: string
+}
+
+// --------------------------------------------------------------------------
+// 探针
+// --------------------------------------------------------------------------
+export interface ProbeResult {
+  query: string
+  mode: ModeKey
+  mode_label: string
+  mode_reason: string
+  threshold: number
+  top_score: number
+  /** 还差多少分才够门槛。过了门槛则为 0 */
+  gap: number
+  passed: boolean
+  loaded_count: number
+  areas: string[]
+  norm_file: string
+  candidates: Norm[]
+}
+
+// --------------------------------------------------------------------------
+// 错误
+// --------------------------------------------------------------------------
+export interface NotCoveredPayload {
+  error: 'NOT_COVERED'
+  message: string
+  hint?: string
+  detail: {
+    mode: ModeKey
+    top_score: number
+    threshold: number
+    gap: number
+    areas: string[]
+    norm_count: number
+    norm_file: string
+  }
+}
+
+export interface ApiErrorPayload {
+  error: string
+  message: string
+}
+
+// --------------------------------------------------------------------------
+// 历史记录（GET /api/v1/reports）
+// --------------------------------------------------------------------------
+// 列表来自 logs/audit.jsonl（有元数据），正文来自 out/<name>.md。
+// 两者一一对应，见 mvp/analyse.py 的 save()。
+
+export interface ReportSummary {
+  /** 落盘文件名，形如 20260922-205920.md —— 也是 /report/:name 的入参 */
+  name: string
+  ts: string | null
+  query: string | null
+  /** ⚠️ 早期记录没有这个字段，后端回 null，前端要显示「—」而不是崩掉 */
+  mode: ModeKey | null
+  model: string | null
+  confidence: string | null
+  /** 校验闸门是否通过 */
+  passed: boolean | null
+  /** 刑事记录才有罪名；民事为 null */
+  charge: string | null
+  elapsed_s: number | null
+  n_violations: number
+}
+
+export interface ReportListResult {
+  total: number
+  offset: number
+  limit: number
+  items: ReportSummary[]
+}
+
+export interface ReportDetail {
+  name: string
+  markdown: string
+  /** 对应的审计记录；文件在但审计丢了时为 null */
+  meta: ReportSummary & { violations?: string[] } | null
+}
+
+// --------------------------------------------------------------------------
+// SSE 事件
+// --------------------------------------------------------------------------
+export interface TopHit {
+  id: string
+  no: string
+  short: string
+  charge: string | null
+  score: number
+}
+
+export type StageEvent =
+  | { event: 'mode'; data: { mode: ModeKey; label: string; reason: string } }
+  | {
+      event: 'retrieved'
+      data: {
+        count: number
+        top_score: number
+        threshold: number
+        passed: boolean
+        elapsed_ms: number
+        top: TopHit[]
+      }
+    }
+  | { event: 'rejected'; data: NotCoveredPayload }
+  | { event: 'generating'; data: { model: string; num_predict: number } }
+  | { event: 'verifying'; data: Record<string, never> }
+  | { event: 'done'; data: AnalyseResult }
+  | { event: 'error'; data: ApiErrorPayload }

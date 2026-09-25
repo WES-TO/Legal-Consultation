@@ -1,0 +1,151 @@
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+
+import { streamAnalyse } from '@/api/sse'
+import type { AnalyseResult, ModeKey, NotCoveredPayload, StageEvent } from '@/api/types'
+
+/** 阶段时间线的每一格。state: pending 未开始 / active 进行中 / done 完成 / fail 出错 */
+export type StageState = 'pending' | 'active' | 'done' | 'fail'
+
+export interface Stage {
+  key: string
+  label: string
+  state: StageState
+  /** 副标题：检索条数、耗时之类的具体信息 */
+  detail?: string
+  at?: number
+}
+
+function freshStages(): Stage[] {
+  return [
+    { key: 'mode', label: '识别问题类型', state: 'pending' },
+    { key: 'retrieved', label: '检索法条库', state: 'pending' },
+    { key: 'generating', label: '模型分析', state: 'pending' },
+    { key: 'verifying', label: '校验闸门', state: 'pending' },
+  ]
+}
+
+export const useAnalysisStore = defineStore('analysis', () => {
+  const query = ref('')
+  const mode = ref<'auto' | ModeKey>('auto')
+  const model = ref<string>('') // 空 = 用后端默认
+  const running = ref(false)
+  const stages = ref<Stage[]>(freshStages())
+  const elapsed = ref(0)
+
+  const result = ref<AnalyseResult | null>(null)
+  const rejected = ref<NotCoveredPayload | null>(null)
+  const error = ref<string | null>(null)
+  /** 错误码，来自网关/Python 的 `error` 字段（如 ANALYSIS_SERVICE_DOWN）。
+   *  只留 message 的话，UI 分不清"分析服务没启动"和"网络抖动" —— 两者的
+   *  处置完全不同（前者要去启 Python，后者重试就行）。 */
+  const errorCode = ref<string | null>(null)
+
+  let timer: number | undefined
+
+  /** 已用秒数 —— 模型那一格要跑几十秒，没有计时器用户会以为卡死了 */
+  const elapsedTick = ref(0)
+
+  function setStage(key: string, state: StageState, detail?: string) {
+    const s = stages.value.find((x) => x.key === key)
+    if (!s) return
+    s.state = state
+    if (detail !== undefined) s.detail = detail
+    s.at = Date.now()
+  }
+
+  function markBefore(key: string) {
+    // 走到某一格时，把它前面的都标成完成（防止因事件丢失而卡在 active）
+    const idx = stages.value.findIndex((x) => x.key === key)
+    stages.value.slice(0, idx).forEach((s) => {
+      if (s.state !== 'done') s.state = 'done'
+    })
+  }
+
+  function reset() {
+    stages.value = freshStages()
+    result.value = null
+    rejected.value = null
+    error.value = null
+    errorCode.value = null
+    elapsedTick.value = 0
+  }
+
+  async function run() {
+    const q = query.value.trim()
+    if (!q || running.value) return
+
+    reset()
+    running.value = true
+    const t0 = Date.now()
+    window.clearInterval(timer)
+    timer = window.setInterval(() => {
+      elapsedTick.value = Math.round((Date.now() - t0) / 1000)
+    }, 200)
+
+    try {
+      await streamAnalyse(
+        { query: q, mode: mode.value, model: model.value || null },
+        (e: StageEvent) => {
+          switch (e.event) {
+            case 'mode':
+              setStage('mode', 'done', e.data.reason)
+              break
+            case 'retrieved':
+              markBefore('retrieved')
+              setStage(
+                'retrieved',
+                'done',
+                `命中 ${e.data.count} 条 · 最高 ${e.data.top_score} / 门槛 ${e.data.threshold}`,
+              )
+              break
+            case 'rejected':
+              rejected.value = e.data
+              markBefore('retrieved')
+              setStage('retrieved', 'done', `未过门槛（差 ${e.data.detail.gap} 分）`)
+              break
+            case 'generating':
+              markBefore('generating')
+              setStage('generating', 'active', e.data.model)
+              break
+            case 'verifying':
+              markBefore('verifying')
+              setStage('generating', 'done')
+              setStage('verifying', 'active')
+              break
+            case 'done':
+              setStage('generating', 'done')
+              setStage('verifying', e.data.verdict.passed ? 'done' : 'fail',
+                       e.data.verdict.passed ? '通过' : '有告警')
+              result.value = e.data
+              break
+            case 'error':
+              stages.value.forEach((s) => {
+                if (s.state === 'active') s.state = 'fail'
+              })
+              errorCode.value = e.data.error ?? null
+              error.value = e.data.message
+              break
+          }
+        },
+      )
+    } catch (e) {
+      stages.value.forEach((s) => {
+        if (s.state === 'active' || s.state === 'pending') s.state = 'fail'
+      })
+      // 流根本没建起来（网关都没通）—— 这时没有 event:error 可读，只能归类为网络层
+      errorCode.value = 'STREAM_FAILED'
+      error.value = e instanceof Error ? e.message : String(e)
+    } finally {
+      window.clearInterval(timer)
+      elapsed.value = Math.round((Date.now() - t0) / 1000)
+      running.value = false
+    }
+  }
+
+  return {
+    query, mode, model, running, stages, elapsed, elapsedTick,
+    result, rejected, error, errorCode,
+    run, reset,
+  }
+})

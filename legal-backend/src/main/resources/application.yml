@@ -1,0 +1,46 @@
+server:
+  port: 8080
+  # ★ SSE 必须关压缩。开着的话事件会被攒起来，用户等 40 秒后**瞬间**收到全部，
+  #   阶段进度条形同虚设。这一条踩过的坑记在《技术栈与实施方案.md》第七章。
+  compression:
+    enabled: false
+  shutdown: graceful
+
+spring:
+  application:
+    name: legal-gateway
+  jackson:
+    default-property-inclusion: non_null
+  mvc:
+    async:
+      # SSE 不设应用层超时；超时由下层管理（Python 的 LEGAL_LLM_TIMEOUT=600s）
+      request-timeout: 0
+  threads:
+    virtual:
+      enabled: true
+
+legal:
+  # ---- Python 分析服务（仅本机，不对外）----
+  analysis-service: http://127.0.0.1:8000
+
+  # ★ 转发超时**必须大于** Python 的 LEGAL_LLM_TIMEOUT(600s)。
+  #   反过来的话 Java 先断连，而 Python 还在跑推理 —— 显卡白干，用户还看不到结果。
+  proxy-timeout-seconds: 660
+  connect-timeout-seconds: 5
+
+  # ---- 直接指向现有项目，不拷贝任何代码 ----
+  #   路径相对于本进程的工作目录（即 B:\demo\legal-backend）
+  #   《技术栈与实施方案.md》步骤 0.4 要求把 mvp/、data/、.venv 拷进 legal-fullstack/，
+  #   但那份文档自己也警告过那会产生"两份会漂移的代码"。所以这里只读，不复制。
+  out-dir: "../Legal Consultation/out"
+  audit-file: "../Legal Consultation/logs/audit.jsonl"
+  norms-dir: "../Legal Consultation/data/norms"
+
+  # ---- 前端 ----
+  # 前端产物尚未打进 jar（那是方案的步骤 6）。开启回退本身无害，
+  # 没有 index.html 时静态资源请求会正常 404。
+  spa-enabled: true
+
+logging:
+  level:
+    com.legal.gateway: DEBUG

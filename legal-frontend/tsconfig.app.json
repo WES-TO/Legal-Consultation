@@ -1,0 +1,24 @@
+{
+  "extends": "@vue/tsconfig/tsconfig.dom.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.app.tsbuildinfo",
+    "types": ["vite/client"],
+    "allowArbitraryExtensions": true,
+
+    /* ★ 必须和 vite.config.ts 的 resolve.alias 保持一致。
+       原先这里没有 paths，于是 `vue-tsc` 解析不了 `@/...`，对每个文件都报
+       "Cannot find module '@/views/Xxx.vue'" —— 类型检查形同虚设，
+       `npm run build` 从来没通过过。Vite 打包能过只是因为别名是在
+       vite.config.ts 那侧配的，两边各管一段、没人发现对不上。 */
+    "paths": {
+      "@/*": ["./src/*"]
+    },
+
+    /* Linting */
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "erasableSyntaxOnly": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"]
+}

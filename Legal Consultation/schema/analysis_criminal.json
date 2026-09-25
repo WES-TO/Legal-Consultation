@@ -1,0 +1,94 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "text": { "type": "string" },
+          "aspect": {
+            "type": "string",
+            "enum": ["危害行为", "危害结果", "因果关系", "主观状态", "主体情况", "程序事实", "其他"]
+          }
+        },
+        "required": ["id", "text", "aspect"]
+      }
+    },
+    "cited_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "elements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "norm_id": { "type": "string" },
+          "element": {
+            "type": "string",
+            "enum": ["犯罪主体", "犯罪客体", "主观方面", "客观方面"]
+          },
+          "met": { "type": "string", "enum": ["yes", "no", "unclear"] },
+          "why": { "type": "string" },
+          "facts": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["norm_id", "element", "met", "why"]
+      }
+    },
+    "possible_charges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "charge": { "type": "string" },
+          "norm_id": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "required": ["charge", "reason"]
+      }
+    },
+    "charge": { "type": "string" },
+    "sentencing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "factor": { "type": "string" },
+          "direction": { "type": "string", "enum": ["从轻", "减轻", "从重", "加重", "不适用"] },
+          "basis": { "type": "string" }
+        },
+        "required": ["factor", "direction"]
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": { "type": "string" },
+          "side_a": { "type": "string" },
+          "side_b": { "type": "string" }
+        },
+        "required": ["question"]
+      }
+    },
+    "conclusion": { "type": "string" },
+    "if_not": { "type": "string" },
+    "need_to_ask": { "type": "array", "items": { "type": "string" } },
+    "confidence": { "type": "string", "enum": ["高", "中", "低"] }
+  },
+  "required": [
+    "facts",
+    "cited_ids",
+    "elements",
+    "possible_charges",
+    "charge",
+    "sentencing",
+    "issues",
+    "conclusion",
+    "need_to_ask",
+    "confidence"
+  ]
+}

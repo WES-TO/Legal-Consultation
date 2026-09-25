@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "text": { "type": "string" },
+          "aspect": {
+            "type": "string",
+            "enum": ["法律行为", "约定", "违约事实", "损害后果", "因果关系", "主观状态", "程序事实", "其他"]
+          }
+        },
+        "required": ["id", "text", "aspect"]
+      }
+    },
+    "cited_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "elements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "norm_id": { "type": "string" },
+          "element": { "type": "string" },
+          "met": { "type": "string", "enum": ["yes", "no", "unclear"] },
+          "why": { "type": "string" },
+          "facts": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["norm_id", "element", "met", "why"]
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "question": { "type": "string" },
+          "side_a": { "type": "string" },
+          "side_b": { "type": "string" }
+        },
+        "required": ["question"]
+      }
+    },
+    "conclusion": { "type": "string" },
+    "if_not": { "type": "string" },
+    "need_to_ask": { "type": "array", "items": { "type": "string" } },
+    "confidence": { "type": "string", "enum": ["高", "中", "低"] }
+  },
+  "required": [
+    "facts",
+    "cited_ids",
+    "elements",
+    "issues",
+    "conclusion",
+    "need_to_ask",
+    "confidence"
+  ]
+}

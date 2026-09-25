@@ -1,0 +1,13 @@
+# Maven 构建产物
+target/
+!.mvn/wrapper/maven-wrapper.jar
+
+# IDE：保留项目级配置，排除含本机绝对路径的用户配置
+.idea/workspace.xml
+.idea/shelf/
+.idea/httpRequests/
+*.iml
+
+# 日志
+*.log
+logs/

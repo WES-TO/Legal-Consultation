@@ -1,0 +1,81 @@
+"""用权威《民法典》原文扩充法条库（v2：条号由原文反查，不靠记忆）。
+
+数据源：
+  mfd_articles.json    —— parse_mfd.py 从权威全文解析出的 {条号: 条文}
+  resolved_targets.json —— resolve_targets.py 按条文原文片段反查出的 {条号: tags}
+
+v1 的教训：手写「第 1243 条 = 饲养动物」这类映射时，记忆错了一处，
+后续整段错位（1243 实际是高度危险区域，饲养动物在 1245）。
+所以 v2 的目标条号一律由原文内容推出。
+
+用法：python expand_norms.py [--dry-run]
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ARTICLES = Path(r"B:\demo\downloads\mfd_articles.json")
+TARGETS_F = Path(r"B:\demo\downloads\resolved_targets.json")
+NORMS = Path(r"B:\demo\Legal Consultation\data\norms\articles.jsonl")
+
+LAW = "中华人民共和国民法典"
+SHORT = "民法典"
+
+
+def main() -> None:
+    dry = "--dry-run" in sys.argv
+    src = json.loads(ARTICLES.read_text(encoding="utf-8"))
+    targets: dict[str, str] = json.loads(TARGETS_F.read_text(encoding="utf-8"))
+
+    existing_ids: set[str] = set()
+    keep: list[str] = []
+    for line in NORMS.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            keep.append(line)
+            continue
+        existing_ids.add(json.loads(s)["id"])
+        keep.append(line)
+
+    new_lines: list[str] = []
+    skipped: list[int] = []
+    for k in sorted(targets, key=int):
+        num = int(k)
+        nid = f"civil_{num}"
+        if nid in existing_ids:          # 不覆盖手工校对过的条目
+            skipped.append(num)
+            continue
+        rec = src.get(str(num))
+        if not rec:
+            print(f"  [warn] 第 {num} 条不在数据源里")
+            continue
+        entry = {
+            "id": nid,
+            "law": LAW,
+            "short": SHORT,
+            "no": rec["no"],
+            "num": num,
+            "text": rec["text"],
+            "hierarchy": "法律",
+            "status": "effective",
+            "tags": [t.strip() for t in targets[k].split(",") if t.strip()],
+            "effective_from": "2021-01-01",
+            "source": "新华社受权发布《中华人民共和国民法典》全文",
+        }
+        new_lines.append(json.dumps(entry, ensure_ascii=False))
+
+    print(f"已有 {len(existing_ids)} 条；新增 {len(new_lines)} 条；"
+          f"跳过已存在 {len(skipped)} 条 {skipped}")
+    print(f"新增后合计 {len(existing_ids) + len(new_lines)} 条")
+
+    if dry:
+        return
+
+    NORMS.write_text("\n".join(keep + new_lines) + "\n", encoding="utf-8")
+    print(f"已写入 {NORMS}")
+
+
+if __name__ == "__main__":
+    main()

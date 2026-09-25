@@ -1,0 +1,236 @@
+<script setup lang="ts">
+/**
+ * 历史记录：回看已经落盘的报告。
+ *
+ * 数据是**读现成的**，不是新造的 ——
+ *   · 列表来自 `logs/audit.jsonl`（带 query / mode / model / passed 等元数据）
+ *   · 正文来自 `out/<name>.md`
+ * 两者由 `mvp/analyse.py` 的 `save()` 同时写出，一一对应。
+ *
+ * 所以这个页面**不加删除/编辑**：审计是 append-only 的，前端不该有写入口。
+ */
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+
+import { listReports } from '@/api/client'
+import type { ReportSummary } from '@/api/types'
+
+const router = useRouter()
+
+const rows = ref<ReportSummary[]>([])
+const total = ref(0)
+const page = ref(1)
+const size = ref(20)
+const keyword = ref('')
+const loading = ref(false)
+
+async function load() {
+  loading.value = true
+  try {
+    const r = await listReports({
+      limit: size.value,
+      offset: (page.value - 1) * size.value,
+      q: keyword.value.trim(),
+    })
+    rows.value = r.items
+    total.value = r.total
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+    rows.value = []
+    total.value = 0
+  } finally {
+    loading.value = false
+  }
+}
+
+// 搜索要防抖：否则每敲一个字就打一次后端
+let timer: number | undefined
+function onSearchInput() {
+  window.clearTimeout(timer)
+  timer = window.setTimeout(() => {
+    // debounce，但**不在这里调 load** —— 统一由 onSearch 走一遍页码归位
+    onSearch()
+  }, 300)
+}
+
+function onSearch() {
+  window.clearTimeout(timer)
+  page.value = 1
+  load()
+}
+
+function onPage(p: number) {
+  page.value = p
+  load()
+}
+
+onMounted(load)
+
+function open(row: ReportSummary) {
+  router.push(`/report/${row.name}`)
+}
+
+/** 只到分钟，秒对回看没意义；顺便把 ISO 的 T 换成空格 */
+function fmtTime(ts: string | null): string {
+  if (!ts) return '—'
+  return ts.replace('T', ' ').slice(0, 16)
+}
+
+function modeLabel(m: ReportSummary['mode']): string {
+  // ⚠️ 早期 23 条记录没有 mode 字段（后加的），会回 null —— 必须兜住
+  if (m === 'civil') return '民事'
+  if (m === 'criminal') return '刑事'
+  return '—'
+}
+
+function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
+  if (c === '高') return 'success'
+  if (c === '中') return 'warning'
+  if (c === '低') return 'danger'
+  return 'info'
+}
+</script>
+
+<template>
+  <div class="wrap">
+    <el-card shadow="never" class="card">
+      <template #header>
+        <b>历史记录</b>
+        <span class="hint">
+          共 {{ total }} 份 · 来自后端落盘的 <code>out/*.md</code> 与
+          <code>logs/audit.jsonl</code>
+        </span>
+        <div class="right">
+          <el-input
+            v-model="keyword"
+            placeholder="按咨询内容搜索"
+            clearable
+            size="small"
+            style="width: 220px"
+            @input="onSearchInput"
+            @keyup.enter="onSearch"
+            @clear="onSearch"
+          />
+          <el-button size="small" :loading="loading" @click="onSearch">刷新</el-button>
+        </div>
+      </template>
+
+      <el-table
+        v-loading="loading"
+        :data="rows"
+        row-key="name"
+        size="small"
+        class="table"
+        @row-click="open"
+      >
+        <el-table-column label="生成时间" width="132">
+          <template #default="{ row }">
+            <span class="mono">{{ fmtTime(row.ts) }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="咨询内容" min-width="300" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.query || '—' }}</template>
+        </el-table-column>
+
+        <el-table-column label="模式" width="72">
+          <template #default="{ row }">{{ modeLabel(row.mode) }}</template>
+        </el-table-column>
+
+        <el-table-column label="把握" width="76">
+          <template #default="{ row }">
+            <el-tag
+              v-if="row.confidence"
+              size="small"
+              :type="confType(row.confidence)"
+              effect="plain"
+            >
+              {{ row.confidence }}
+            </el-tag>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="闸门" width="76">
+          <template #default="{ row }">
+            <!-- 未通过不是故障，是系统按设计拒绝给结论；悬停能看到条数 -->
+            <el-tooltip
+              v-if="row.passed === false"
+              :content="`结论被校验闸门拦下（${row.n_violations} 项）`"
+            >
+              <span>⚠️ 拦下</span>
+            </el-tooltip>
+            <span v-else-if="row.passed">✅ 通过</span>
+            <span v-else>—</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="罪名" width="130" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.charge || '—' }}</template>
+        </el-table-column>
+
+        <el-table-column label="耗时" width="70" align="right">
+          <template #default="{ row }">
+            <span class="mono">{{ row.elapsed_s ? row.elapsed_s.toFixed(0) + 's' : '—' }}</span>
+          </template>
+        </el-table-column>
+
+        <template #empty>
+          <el-empty
+            :description="keyword ? '没有匹配的记录' : '还没有历史报告 —— 先去「法律咨询」提一个问题'"
+          />
+        </template>
+      </el-table>
+
+      <div v-if="total > size" class="pager">
+        <el-pagination
+          layout="prev, pager, next, total"
+          :total="total"
+          :page-size="size"
+          :current-page="page"
+          @current-change="onPage"
+        />
+      </div>
+    </el-card>
+  </div>
+</template>
+
+<style scoped>
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.card {
+  border-radius: 10px;
+}
+.right {
+  float: right;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.hint {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  margin-left: 8px;
+}
+.hint code {
+  background: var(--el-fill-color-light);
+  padding: 0 4px;
+  border-radius: 3px;
+}
+.table :deep(.el-table__row) {
+  cursor: pointer;
+}
+.mono {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.pager {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}
+</style>
