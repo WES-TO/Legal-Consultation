@@ -1,7 +1,13 @@
-# 阶段一（本机 MVP）依赖：只有 2 个包，且都是纯 Python，无编译、无 torch。
+# 阶段一（本机 MVP）依赖：核心只有 2 个包，且都是纯 Python，无编译、无 torch。
 # 安装：.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 httpx>=0.27,<1.0
 jieba>=0.42.1
+
+# --- 长文档模式（-File 传 PDF）才需要，纯 Python、无编译 ---
+# 不装也能跑，只是读不了 PDF；.docx/.txt/.md 走标准库，本来就不需要它。
+# 单独列出来是为了让"核心 2 个包"这条约束保持成立：
+#   .\\.venv\\Scripts\\python.exe -m pip install pypdf
+pypdf>=5.0
 
 # --- 以下阶段二才需要，阶段一故意不装 ---
 # fastapi>=0.115

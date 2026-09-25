@@ -145,12 +145,15 @@ def run_once(
     model: str | None = None,
     mode=None,
     seed: int | None = None,
+    document: bool = False,
 ) -> None:
     label = getattr(mode, "label", "民事")
-    print(f"\n⏳ 正在分析（{label}模式，模型 {model or config.MODEL}）…\n")
+    kind = "长文档" if document else "提问"
+    print(f"\n⏳ 正在分析（{label}模式 / {kind}，模型 {model or config.MODEL}）…\n")
     t0 = time.perf_counter()
     try:
-        res = A.analyse(query, retriever, model=model, mode=mode, seed=seed)
+        res = A.analyse(query, retriever, model=model, mode=mode, seed=seed,
+                        document=document)
     except Exception as e:  # noqa: BLE001 —— CLI 层兜底，不让栈信息糊屏
         print(f"❌ 分析失败：{e}")
         return
@@ -162,19 +165,76 @@ def run_once(
     print(f"[报告已保存] {path}")
 
 
-def run_search(query: str, retriever: Retriever, mode=None) -> None:
+def _looks_like_file(s: str) -> bool:
+    """判断一个字符串像不像文件路径（给 -Search 用）。
+
+    判据刻意保守：必须是**已存在的文件**。否则用户搜"合同纠纷.pdf"这种
+    带后缀的问题串会被当成路径去读，报一个莫名其妙的"找不到文件"。
+    """
+    from pathlib import Path
+    p = Path(s)
+    return len(s) < 260 and p.exists() and p.is_file()
+
+
+def _load_file(path: str) -> tuple[str, bool]:
+    """读 -File / -Search 传进来的文件，返回 (正文, 是否长文档)。
+
+    长文档 = 走了 `docparse`（PDF/Word），或者纯文本但**足够长**。
+    两者下游都要走分块检索 + 上下文预算：
+      · 一篇 3000 字的判决按"一句话提问"处理，效果会明显变差；
+      · 而一句 20 字的 .txt 提问不该被当成长文档，否则白付一份检索开销。
+
+    ⚠️ 解析失败**直接退出**并打印可操作的提示（docparse 抛的 DocError
+       消息本来就是写给用户看的），不往下走 —— 拿半截文本去分析比报错更糟。
+    """
+    from pathlib import Path
+
+    from . import docparse
+
+    p = Path(path)
+    if docparse.is_document(p):
+        try:
+            d = docparse.extract(p)
+        except docparse.DocError as e:
+            print(f"❌ 读不了这个文件：\n{e}")
+            raise SystemExit(1) from e
+        print(f"📄 已解析：{d.source}　{d.stats()}")
+        for w in d.warnings:
+            print(f"   ⚠️ {w}")
+        return d.text, True
+
+    if p.suffix.lower() in docparse.KNOWN_UNSUPPORTED:
+        print(f"❌ 暂不支持 {p.suffix}：{docparse.KNOWN_UNSUPPORTED[p.suffix.lower()]}")
+        raise SystemExit(1)
+
+    text = open(p, encoding="utf-8").read().strip()
+    # 纯文本够长也按长文档办 —— 很多判决就是从 PDF 转存成 txt 的
+    return text, len(text) > 1000
+
+
+def run_search(query: str, retriever: Retriever, mode=None, *,
+               document: bool = False) -> None:
     """离线自检：只跑检索，不碰模型。
 
     这是扩库时的主力工具 —— 秒回、免费，一眼看出某个领域现在能不能召回。
     因此显示**原始分数**并标出是否过门槛，而不是只列过筛的结果：
     被拒时你需要看到"差多少"，才知道是调库还是调阈值。
+
+    document=True 时走**分块联合召回**（把长文切成若干段各自打分取最大），
+    与 `-File` 分析时的检索口径保持一致 —— 否则自检看到的分数会和
+    真正分析时不一样，那自检就失去意义了。
     """
-    scored = retriever.search_scored(query)
+    if document:
+        scored = retriever.search_scored_document(query, k=retriever.tuning.top_k * 2)
+    else:
+        scored = retriever.search_scored(query)
     thr = retriever.tuning.min_relevance
     passed = [x for x in scored if x[1] >= thr]
     label = getattr(mode, "label", "民事")
 
-    print(f"\n查询：{query}")
+    head = (f"（文档，切成 {len(retriever.chunk_text(query))} 块后联合召回）"
+            if document else query)
+    print(f"\n查询：{head}")
     print(f"模式：{label}　门槛：{thr:g}　"
           f"最高分：{scored[0][1] if scored else 0.0:.1f}\n")
 
@@ -260,26 +320,31 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if args.search:
-        # 只跑检索时，同样先判定模式，否则搜的可能是错的那个库
+        # -Search 的值既可以是问题，**也可以是一个文档路径** ——
+        # 扩库时要能量"这篇判决落在库里哪些条文上"，跟量问题一样常用。
+        text, is_doc = _load_file(args.search) if _looks_like_file(args.search) \
+            else (args.search, False)
         forced = None if args.mode == "auto" else args.mode
-        m, d = _pick_mode(args.search, retrievers, forced)
+        m, d = _pick_mode(text, retrievers, forced)
         print(f"🧭 识别为：{m.label}　（{d.reason}）")
-        run_search(args.search, retrievers[m.key], m)
+        run_search(text, retrievers[m.key], m, document=is_doc)
         return
 
     if not args.no_ollama_check:
         check_ollama()
 
-    def dispatch(text: str) -> None:
+    def dispatch(text: str, *, document: bool = False) -> None:
         forced = None if args.mode == "auto" else args.mode
         m, d = _pick_mode(text, retrievers, forced)
         print(f"🧭 识别为：{m.label}　（{d.reason}）")
         if args.mode == "auto":
             print(f"   如判错，可加 --mode {'civil' if m.key == 'criminal' else 'criminal'} 指定")
-        run_once(text, retrievers[m.key], model=args.model, mode=m, seed=args.seed)
+        run_once(text, retrievers[m.key], model=args.model, mode=m, seed=args.seed,
+                 document=document)
 
     if args.file:
-        dispatch(open(args.file, encoding="utf-8").read().strip())
+        text, is_doc = _load_file(args.file)
+        dispatch(text, document=is_doc)
     elif args.query:
         dispatch(" ".join(args.query))
     else:

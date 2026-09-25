@@ -23,6 +23,7 @@ class Result:
     hits: list[Norm]
     rule_result: rules_mod.RuleResult
     limitation: limitation_mod.Limitation | None = None
+    doc_note: str = ""          # 长文档截断提示（空 = 未截断 / 非文档模式）
 
 
 def derive_charge(analysis: dict, hits: list[Norm]) -> str:
@@ -107,13 +108,30 @@ def analyse(
     model: str | None = None,
     mode=None,
     seed: int | None = None,
+    document: bool = False,
 ) -> Result:
     query = (query or "").strip()
     if not query:
         raise ValueError("咨询内容为空。")
 
+    # 长文档（判决书/合同）与一句话提问走**不同**的检索与上下文策略：
+    #   · 检索：分块联合召回（整篇当 query 会被无关词稀释，实测最高分
+    #     反而被"借款/贷款"这类高频词带偏到错误的法条上去）；
+    #   · 上下文：正文按 DOC_MAX_CHARS 截断，并把截断这件事写进报告。
+    doc_note = ""
+    if document:
+        original_len = len(query)
+        if original_len > config.DOC_MAX_CHARS:
+            query = query[:config.DOC_MAX_CHARS]
+            doc_note = (
+                f"原文 {original_len} 字，超出模型上下文预算，"
+                f"已截断为前 {config.DOC_MAX_CHARS} 字送模型分析。"
+                f"**后半部分未被阅读**，如需覆盖请分段提交。"
+            )
+
     # 1) 检索法条：模型只能在这些编号里选
-    hits = retriever.search(query)
+    hits = (retriever.search_document(query) if document
+            else retriever.search(query))
     if not hits:
         # 区分"没覆盖"和"没匹配上"，并把实测分数告诉用户，
         # 否则只会得到一句让人摸不着头脑的"请扩充法条库"。
@@ -243,6 +261,7 @@ def analyse(
     md = render.render(
         query, analysis, cited, rule_res, meta,
         verdict_note=verdict.summary, mode=mode, limitation=lim_res,
+        doc_note=doc_note,
     )
 
     return Result(
@@ -253,6 +272,7 @@ def analyse(
         hits=hits,
         rule_result=rule_res,
         limitation=lim_res,
+        doc_note=doc_note,
     )
 
 

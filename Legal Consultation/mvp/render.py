@@ -41,6 +41,7 @@ def render(
     verdict_note: str | None = None,
     mode=None,
     limitation=None,
+    doc_note: str = "",
 ) -> str:
     """按模式分派。mode 为空时按民事处理，保证既有调用点行为不变。
 
@@ -53,15 +54,28 @@ def render(
     if kind == "criminal":
         return render_criminal(
             query, analysis, cited, rules, meta,
-            verdict_note=verdict_note, mode=mode,
+            verdict_note=verdict_note, mode=mode, doc_note=doc_note,
         )
     if kind == "procedure":
         return render_procedure(
             query, analysis, cited, rules, meta,
-            verdict_note=verdict_note, mode=mode,
+            verdict_note=verdict_note, mode=mode, doc_note=doc_note,
         )
     return render_civil(query, analysis, cited, rules, meta,
-                        verdict_note=verdict_note, limitation=limitation)
+                        verdict_note=verdict_note, limitation=limitation,
+                        doc_note=doc_note)
+
+
+def _doc_note_block(doc_note: str) -> list[str]:
+    """长文档被截断时的醒目提示。空字符串则不产生任何内容。
+
+    ⚠️ 这一块**必须显眼**。悄悄截断会让用户以为模型读完了全文，
+    于是把"报告里没提到某个事实"理解成"那个事实不重要"——
+    而实际上它压根没进模型。这是长文模式最容易骗到人的地方。
+    """
+    if not doc_note:
+        return []
+    return ["", f"> ⚠️ **输入被截断**：{doc_note}", ""]
 
 
 def _no_conclusion_note(verdict_note: str | None) -> str:
@@ -189,6 +203,7 @@ def render_civil(
     *,
     verdict_note: str | None = None,
     limitation=None,
+    doc_note: str = "",
 ) -> str:
     L: list[str] = []
     header = _header(meta)
@@ -201,6 +216,7 @@ def render_civil(
     L.append("## 〇、咨询内容\n")
     L.append("> " + (query or "").replace("\n", "\n> "))
     L.append("")
+    L.extend(_doc_note_block(doc_note))
 
     # ---------- 一、大前提 ----------
     L.append("\n## 一、大前提：法律法规\n")
@@ -324,6 +340,7 @@ def render_criminal(
     *,
     verdict_note: str | None = None,
     mode=None,
+    doc_note: str = "",
 ) -> str:
     """刑事报告。结构与民事不同：四要件 + 罪名认定 + 量刑情节。
 
@@ -341,6 +358,7 @@ def render_criminal(
     L.append("## 〇、咨询内容\n")
     L.append("> " + (query or "").replace("\n", "\n> "))
     L.append("")
+    L.extend(_doc_note_block(doc_note))
 
     # ---------- 一 大前提 ----------
     L.append("\n## 一、大前提：刑法条文\n")
@@ -499,6 +517,7 @@ def render_procedure(
     *,
     verdict_note: str | None = None,
     mode=None,
+    doc_note: str = "",
 ) -> str:
     """刑事程序报告。结构与民事/刑事都不同：法定条件 + 程序阶段 + 期限。
 
@@ -522,6 +541,7 @@ def render_procedure(
     L.append("## 〇、咨询内容\n")
     L.append("> " + (query or "").replace("\n", "\n> "))
     L.append("")
+    L.extend(_doc_note_block(doc_note))
 
     # ---------- 一 大前提 ----------
     L.append("\n## 一、大前提：刑事诉讼法条文\n")

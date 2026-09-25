@@ -24,6 +24,16 @@ CITE_RE = re.compile(
     r"《?([\u4e00-\u9fa5]{2,20}?)》?\s*第\s*([0-9零一二三四五六七八九十百千两]+)\s*条"
 )
 
+# 一次扫描里同时认「《法规名》」与「第X条」，供 match_citations 做**枚举式引用**
+# 的归属判定（"第563条、第565条"里第二条前面没有法规名，得沿用上一条）。
+_CITE_STREAM_RE = re.compile(
+    r"《(?P<law>[^》]{2,40})》"
+    r"|第\s*(?P<no>[0-9零一二三四五六七八九十百千两]+)\s*条"
+)
+# 裸「第X条」离上一个引用超过这个距离，就不认为还是同一个法的连续引用。
+# 40 字足够覆盖"、第565条、第566条"这类枚举，又不至于把远处的条号也拉进来。
+_CITE_CARRY_DISTANCE = 40
+
 _CN_DIGITS = {
     "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
     "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
@@ -236,6 +246,9 @@ class Retriever:
             for key in (n.cite_key, f"{n.short}|第{n.num}条" if n.num else None):
                 if key:
                     self.by_cite.setdefault(key, n.id)
+        # 库内全部简称，按长度倒序 —— `_to_short` 要靠它把全称归一。
+        # 倒序是为了让更具体的简称先命中（否则短简称会抢走长简称的匹配）。
+        self._shorts = sorted({n.short for n in self.norms}, key=len, reverse=True)
         init_jieba_cache()
         self.bm25 = BM25([tokenize(f"{n.text} {' '.join(n.tags)}") for n in self.norms])
         # 向量路（BM25 之外的第二路召回）。**懒加载**：不打开开关就完全不碰，
@@ -269,6 +282,91 @@ class Retriever:
         if vec is not None and hits:
             hits = self._fuse(query, hits, vec, kk)
         return self._with_related(hits)
+
+    # ------------------------------------------------------------------
+    # 长文档（判决书/合同）专用：分块检索后联合召回
+    # ------------------------------------------------------------------
+    def chunk_text(self, text: str, *, size: int = 400, max_chunks: int = 40) -> list[str]:
+        """按段落累积切块。**不切句子** —— 切开的地方词就废了。
+
+        段落来自 `docparse.clean()`，已经是"一句一段"或"一自然段一行"。
+        段落本身超长（少见）时才按标点硬切。
+        """
+        chunks: list[str] = []
+        buf = ""
+        for para in (text or "").splitlines():
+            para = para.strip()
+            if not para:
+                continue
+            if len(buf) + len(para) <= size:
+                buf += para
+                continue
+            if buf:
+                chunks.append(buf)
+            # 单段就超长：按句末标点切开，避免一整段被截断丢掉
+            while len(para) > size * 2:
+                cut = max(para.rfind(p, 0, size * 2) for p in "。！？；")
+                cut = cut + 1 if cut > 0 else size * 2
+                chunks.append(para[:cut])
+                para = para[cut:]
+            buf = para
+            if len(chunks) >= max_chunks:
+                break
+        if buf and len(chunks) < max_chunks:
+            chunks.append(buf)
+        return chunks
+
+    def search_scored_document(
+        self, text: str, *, k: int | None = None,
+        chunk_size: int = 400, max_chunks: int = 40,
+    ) -> list[tuple[Norm, float]]:
+        """分块联合召回的**未过滤**版本（不过门槛），供探针与诊断用。
+
+        与 `search_scored` 对应 —— 那个是"一句话提问"的原始打分，
+        这个是"一篇文档"的原始打分。`-Search` 两种都要能跑，
+        否则扩库时没法量文档类输入的效果。
+        """
+        kk = k or self.tuning.top_k
+        best: dict[str, float] = {}
+        for ch in self.chunk_text(text, size=chunk_size, max_chunks=max_chunks):
+            for n, s in self.search_scored(ch, k=max(kk * 2, 12)):
+                if s > best.get(n.id, float("-inf")):
+                    best[n.id] = s
+        ordered = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+        return [(self.by_id[nid], s) for nid, s in ordered[:kk]]
+
+    def search_document(
+        self, text: str, *, k: int | None = None,
+        chunk_size: int = 400, max_chunks: int = 40,
+    ) -> list[Norm]:
+        """长文档检索：**分块后联合召回**（每条取各块中的最高分）。
+
+        为什么不直接把整篇当 query 喂进去：
+            BM25 的分数是全体词的贡献之和。一篇 4000 字的判决里，
+            与法条无关的词占绝大多数 —— 「某小区」「原告」「2022年」
+            这些会把「解除」「返还」「贷款」这几个真正相关的词的贡献
+            稀释掉。实测整篇做 query 的**最高分反而不如其中一段**。
+            切块后每块各自打分再取最大值，等于让每个"争点段落"
+            都有机会单独说话。
+
+        与 `search()` 的关系：同样是"高于门槛才返回"，门槛也没变 ——
+        变的只是**打分方式**（分块取最大，而不是整篇求和）。
+        """
+        ranked = self.search_scored_document(
+            text, k=k, chunk_size=chunk_size, max_chunks=max_chunks)
+        self.last_top_score = ranked[0][1] if ranked else 0.0
+        hits = [n for n, s in ranked if s >= self.tuning.min_relevance]
+        return self._with_related(hits)
+
+    def document_top_score(self, text: str, *, chunk_size: int = 400,
+                           max_chunks: int = 40) -> float:
+        """只算分不返回条文 —— 探针与门槛判定要用。**不触发向量路。**"""
+        best = 0.0
+        for ch in self.chunk_text(text, size=chunk_size, max_chunks=max_chunks):
+            sc = self.search_scored(ch, k=1)
+            if sc and sc[0][1] > best:
+                best = sc[0][1]
+        return best
 
     # 向量路：懒加载 + 融合。见 mvp/embed.py 的模块说明。
     def _ensure_vec(self):
@@ -396,16 +494,66 @@ class Retriever:
         ordered = sorted(ranks.items(), key=lambda x: (-x[1], x[0]))
         return [(self.norms[i], s) for i, s in ordered[:k]]
 
+    def _to_short(self, name: str) -> str:
+        """把法规名归一到库里的简称。
+
+        ⚠️ 不做这一步，**全称引用完全命中不了**：`match_citations` 从
+        「《中华人民共和国民法典》第565条」里抽出来的是全称，而 `by_cite`
+        的键是简称（`民法典|第565条`），查表直接 None。
+
+        实测（2026-09-25，一份判决书）：**「关联索引」整段都是全称写法**，
+        于是那份判决自己列出的最关键几条（民法典 565/566/577/585）
+        **一条都没被引用命中** —— 而它们恰恰是本案的裁判依据。
+        短查询平时很少写全称，所以这个洞一直没露出来；
+        长文档一来就暴露了。
+
+        归一规则：优先整串命中；否则取**包含在名字里最长的**简称
+        （取最长是为了让「民间借贷规定」不会被更短的库内简称抢走）。
+        """
+        if not name:
+            return name
+        if f"{name}|第1条" in self.by_cite:
+            return name
+        for s in self._shorts:
+            if s in name:
+                return s
+        return name
+
     def match_citations(self, text: str) -> list[tuple[str, str]]:
-        """抽出文本里出现的《法规简称》第X条，返回 [(简称, 条号原文)]。"""
+        """抽出文本里出现的《法规》第X条，返回 [([库里简称], 条号原文)]。
+
+        返回的法规名已经**归一成库里的简称**，调用方可以直接拿去查 by_cite。
+
+        ⚠️ 必须支持**枚举式引用**："《中华人民共和国民法典》第563条、第565条、第566条"。
+        原实现只用 CITE_RE 扫一遍，而那条正则要求「第X条」前面有 2~20 个法规名字符 ——
+        枚举里第二条往后前面只有"、"，于是**整串只认得出第一条**。
+        实测判决书的「关联索引」正是这个格式：一份判决列出四条依据，
+        只能命中一条，剩下三条白写。**这是长文档模式下最起作用的一路召回**。
+
+        向后携带法规名时加了**距离上限**：裸「第X条」只有在离上一个引用足够近
+        （枚举列表/连续引用）时才归给同一个法；离得远的裸条号不认，
+        免得把文档里别的法规的条号也一股脑算到《民法典》头上。
+        """
         out: list[tuple[str, str]] = []
-        for m in CITE_RE.finditer(text):
-            short, no = m.group(1), m.group(2)
-            out.append((short, no))
+        current: str | None = None
+        last_end = -1
+        # 一次扫描里同时认「《法规名》」和「第X条」，靠顺序决定归属
+        for m in _CITE_STREAM_RE.finditer(text):
+            if m.group("law"):
+                current = self._to_short(m.group("law"))
+                last_end = m.end()
+                continue
+            no = m.group("no")
+            if current is None:
+                continue
+            if last_end >= 0 and m.start() - last_end > _CITE_CARRY_DISTANCE:
+                continue          # 离得太远，不认为是同一个法的连续引用
+            out.append((current, no))
             # 中文条号追加一个阿拉伯等效形式，便于与库里 num 字段对上
             num = cn_num_to_int(no)
             if num is not None and not no.isdigit():
-                out.append((short, str(num)))
+                out.append((current, str(num)))
+            last_end = m.end()
         return out
 
     # ---------------- 取用 ----------------
