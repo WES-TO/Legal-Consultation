@@ -1,5 +1,10 @@
 # 法律咨询三段论分析 · Windows 本机 MVP
 
+![离线自检](https://img.shields.io/badge/%E7%A6%BB%E7%BA%BF%E8%87%AA%E6%A3%80-101%20%E9%A1%B9%E9%80%9A%E8%BF%87-brightgreen)
+![法条库](https://img.shields.io/badge/%E6%B3%95%E6%9D%A1%E5%BA%93-1271%20%E6%9D%A1-blue)
+![相关性门槛](https://img.shields.io/badge/%E7%9B%B8%E5%85%B3%E6%80%A7%E9%97%A8%E6%A7%9B-%E6%B0%91%E4%BA%8B%2027.0%20%2F%20%E5%88%91%E4%BA%8B%2026.5-orange)
+![无 torch](https://img.shields.io/badge/%E6%97%A0%20torch-%E7%BA%AF%20Python%20%2B%20Ollama%20HTTP-informational)
+
 在你这台 Windows 机器上，不装 Linux、不装 Docker、不碰 CUDA，跑通
 **大前提（法条）— 小前提（事实）— 结论** 的完整链路。
 
