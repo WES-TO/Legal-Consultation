@@ -11,6 +11,12 @@ const router = createRouter({
       meta: { title: '法律咨询' },
     },
     {
+      path: '/norms',
+      name: 'norms',
+      component: () => import('@/views/NormsView.vue'),
+      meta: { title: '法条库浏览' },
+    },
+    {
       path: '/probe',
       name: 'probe',
       component: () => import('@/views/ProbeView.vue'),

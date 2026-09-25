@@ -27,9 +27,10 @@ import java.util.Map;
  * <p>⚠️ 这是**只读的列表接口**，做的是"按条号/关键词字面筛选"，不是检索 ——
  * 真正的 BM25 检索（带同义词扩展、四层加权、门槛判定）在 Python 侧，
  * 那是 {@code POST /api/v1/search} 的事。别把两者混为一谈。
+ * 前端页面上也写明了这个区别（{@code NormsView.vue} 顶部的提示条）。
  *
- * <p>目前前端还没有消费这个接口的页面（见方案文档里的 {@code NormsView.vue}，
- * 尚未实现），是**预留给法条库浏览页**的。
+ * <p>消费方：前端 {@code legal-frontend/src/views/NormsView.vue}（法条库浏览页）。
+ * 在此之前这个接口没有页面用它，是死代码。
  */
 @RestController
 @RequestMapping("/api/v1/norms")
@@ -49,6 +50,34 @@ public class NormsController {
     public NormsController(LegalProperties props, ObjectMapper mapper) {
         this.props = props;
         this.mapper = mapper;
+    }
+
+    /**
+     * 一条法条的"可搜索文本"：条号 + 正文 + 法规名 + 简称 + 罪名 + 全部 tags。
+     *
+     * <p>⚠️ <b>必须带上 tags</b>。tags 里装的正是"用户会说的口语词"
+     * （crim_133 的 tags 含「车祸」「撞死人」，而它的正文里**没有这两个词**）。
+     * 早先只搜 {@code no + text}，实测在浏览页搜「车祸」返回 0 条 ——
+     * 明明库里就有那条规定，只是用户搜的词没出现在正文里。
+     * tags 就是为这种情形存在的，不搜它等于废掉了这层设计。
+     *
+     * <p>注意这仍然是**字面子串匹配**，不是检索：没有分词、没有同义词扩展、
+     * 没有加权、没有门槛。真正的检索在 Python 侧的 {@code POST /api/v1/search}。
+     */
+    private static String haystack(JsonNode n) {
+        StringBuilder sb = new StringBuilder()
+            .append(n.path("no").asText("")).append(' ')
+            .append(n.path("text").asText("")).append(' ')
+            .append(n.path("law").asText("")).append(' ')
+            .append(n.path("short").asText("")).append(' ')
+            .append(n.path("charge").asText(""));
+        JsonNode tags = n.path("tags");
+        if (tags.isArray()) {
+            for (JsonNode t : tags) {
+                sb.append(' ').append(t.asText(""));
+            }
+        }
+        return sb.toString().toLowerCase();
     }
 
     @GetMapping
@@ -90,8 +119,7 @@ public class NormsController {
 
         if (!q.isBlank()) {
             String needle = q.trim().toLowerCase();
-            norms.removeIf(n -> !(n.path("no").asText("") + n.path("text").asText(""))
-                .toLowerCase().contains(needle));
+            norms.removeIf(n -> !haystack(n).contains(needle));
         }
 
         int lim = Math.max(1, Math.min(limit, 200));

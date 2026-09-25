@@ -9,6 +9,7 @@ const navs = [
   { path: '/consult', label: '法律咨询' },
   { path: '/report', label: '报告详情' },
   { path: '/history', label: '历史记录' },
+  { path: '/norms', label: '法条库浏览' },
   { path: '/probe', label: '法条库探针' },
   { path: '/system', label: '系统状态' },
 ]
