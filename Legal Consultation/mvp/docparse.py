@@ -192,6 +192,24 @@ def _repeated_prefix(lines: list[str], *, min_count: int = 3,
     return best
 
 
+def _looks_like_header(prefix: str, lines: list[str], *, start_ratio: float = 0.6) -> bool:
+    """这个重复前串到底是**页眉**，还是碰巧出现在行首的**正文词**？
+
+    判据是分布：页眉几乎只出现在行首（`人民法院案例库`），
+    正文词则在句子中间遍地都是（`融某置业公司`）。
+
+    实测踩过：不加这一步，被告公司名会被当成页眉从全文剥掉 ——
+    判决书里当事人名反复出现，且那些行恰好都以它开头。
+    剥掉之后正文读起来是"被告　辩称"，当事人没了。
+    """
+    joined = "\n".join(lines)
+    total = joined.count(prefix)
+    if total <= 0:
+        return False
+    at_start = sum(1 for ln in lines if ln.startswith(prefix))
+    return at_start >= 3 and at_start >= total * start_ratio
+
+
 def clean(text: str, *, watermark_min_repeat: int = 4) -> tuple[str, list[str]]:
     """洗掉水印、接回断行。返回 (清洗后文本, 被当成水印丢掉的行)。
 
@@ -247,7 +265,11 @@ def clean(text: str, *, watermark_min_repeat: int = 4) -> tuple[str, list[str]]:
     kept = [ln for ln in kept if ln]
 
     prefix = _repeated_prefix(kept)
-    if prefix:
+    # ⚠️ 光"多行以它开头"**不够** —— 实测把被告公司名「融某置业公司」也剥掉了：
+    #    判决书里当事人名本来就反复出现，而这些行恰好都以它开头。
+    #    页眉与正文词的区别在于**分布**：页眉几乎只出现在行首，
+    #    正文词（公司名、当事人名）在句子中间到处都是。
+    if prefix and _looks_like_header(prefix, kept):
         dropped.append(prefix)
         kept = [ln[len(prefix):].strip() if ln.startswith(prefix) else ln for ln in kept]
         kept = [ln for ln in kept if ln]

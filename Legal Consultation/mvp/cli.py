@@ -301,8 +301,12 @@ def main(argv: list[str] | None = None) -> None:
                     help="环境自检后退出")
     ap.add_argument("-NoOllamaCheck", "--no-ollama-check", dest="no_ollama_check",
                     action="store_true", help="跳过启动前的 Ollama 检查")
+    # ⚠️ 选项从**模式注册表**派生，不写死。
+    # 原先写死成 ["auto","civil","criminal"]，加程序档时只改了 api.py 和前端，
+    # 漏了这里 —— 结果命令行**没法指定程序模式**，而且 `--help` 里也看不到它。
+    # 从 all_modes() 取就不会再漏：新增模式只改 modes.py 一处。
     ap.add_argument("-Mode", "--mode", dest="mode", default="auto",
-                    choices=["auto", "civil", "criminal"],
+                    choices=["auto"] + [m.key for m in modes.all_modes()],
                     help="分析模式。auto=按问题自动判定（默认）")
     ap.add_argument("-Seed", "--seed", dest="seed", type=int, default=None,
                     help="采样种子。注意：带 JSON Schema 输出时 seed 无法复现结果，"
@@ -338,7 +342,8 @@ def main(argv: list[str] | None = None) -> None:
         m, d = _pick_mode(text, retrievers, forced)
         print(f"🧭 识别为：{m.label}　（{d.reason}）")
         if args.mode == "auto":
-            print(f"   如判错，可加 --mode {'civil' if m.key == 'criminal' else 'criminal'} 指定")
+            others = " / ".join(x.key for x in modes.all_modes() if x.key != m.key)
+            print(f"   如判错，可加 --mode 指定（可选：{others}）")
         run_once(text, retrievers[m.key], model=args.model, mode=m, seed=args.seed,
                  document=document)
 
