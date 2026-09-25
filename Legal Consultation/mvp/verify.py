@@ -49,6 +49,74 @@ def is_charge_name(norm) -> bool:
     return num is not None and num >= CRIMINAL_SPECIFIC_PART_START
 
 
+_CHARGE_MARK_RE = re.compile(r"【([^】]+)】")
+# 正文**开头连续**的【】标记。刑法条文的排版是"自己的罪名标记写在最前面"，
+# 中段再出现标记的，基本都是在**援引别的条文**（见 charge_names 的说明）。
+_LEADING_MARKS_RE = re.compile(r"^\s*(?:(?:【[^】]+】)\s*)+")
+
+
+def _is_criminal_specific(norm) -> bool:
+    """是不是《刑法》分则条文（罪名只可能出现在这里）。"""
+    if getattr(norm, "short", None) != "刑法":
+        return False
+    num = getattr(norm, "num", None)
+    return num is not None and num >= CRIMINAL_SPECIFIC_PART_START
+
+
+def charge_names(norm) -> set[str]:
+    """该条文**自身**的规范罪名写法（用于判断"这条撑不撑得住结论"）。
+
+    取「正文开头连续的【】标记」∪「charge 字段」，**不取正文中段的标记**。
+
+    ⚠️ 为什么不能用全文标记：刑法里有大量**转化犯 / 援引**写法，那些标记指向的是
+    **别的条文**。第 238 条（非法拘禁罪）正文中段就写着【故意伤害罪】【故意杀人罪】——
+    那是在说"使用暴力致人伤残、死亡的，依照第 234 条、第 232 条定罪处罚"，
+    而故意杀人罪的条文（232）**根本没被引用**。
+    把这类标记算成"支撑"，会让一份只引了 238 条、却说"构成故意杀人罪"的报告
+    蒙混过关 —— 而 k04 正是那条真实的失败样例（见 unbacked_charges）。
+    开头标记则确实是本条自己的罪名：第 114 条正文以
+    【决水罪】【爆炸罪】【投放危险物质罪】【以危险方法危害公共安全罪】开头，
+    这四个罪名共用这一条，读者在这份报告里核对得到，算支撑是对的。
+
+    也注意 `charge` 可能为空而正文有标记（crim_125、crim_363 就是），
+    所以门槛要压在 `short` + 分则条号上，不能压在 `charge` 上。
+
+    总则里的【故意犯罪】(crim_14)、【过失犯罪】(crim_15) 以「罪」结尾却是
+    **概念不是罪名**，靠分则条号门槛排除（与 `is_charge_name` 同一套判据）。
+    """
+    if not _is_criminal_specific(norm):
+        return set()
+
+    out: set[str] = set()
+    charge = getattr(norm, "charge", None)
+    if charge and str(charge).strip().endswith("罪"):
+        out.add(str(charge).strip())
+
+    text = getattr(norm, "text", "") or ""
+    m = _LEADING_MARKS_RE.match(text)
+    if m:
+        for name in _CHARGE_MARK_RE.findall(m.group(0)):
+            name = name.strip()
+            if name.endswith("罪"):
+                out.add(name)
+    return out
+
+
+def mentioned_charges(norm) -> set[str]:
+    """正文里出现过的**所有**罪名写法（用于"这句话在说某个罪名"的识别）。
+
+    与 `charge_names` 刻意分开，两个用途要求相反：
+      · **识别**（`crime_vocab`）要**宽** —— 模型写的任何罪名都得认得出来，
+        哪怕是第 238 条中段援引的【故意杀人罪】，也要能识别出"结论提到了它"；
+      · **支撑**（`charges_of`）要**严** —— 援引的标记不是本条文的适用依据。
+    合并成一个就会二选一出错：取宽则 k04 漏检（实测踩过），取严则 k14 漏报。
+    """
+    return charge_names(norm) | {
+        m.strip() for m in _CHARGE_MARK_RE.findall(getattr(norm, "text", "") or "")
+        if m.strip().endswith("罪") and _is_criminal_specific(norm)
+    }
+
+
 def match_charge(raw: str | None, allowed_charges: set[str]) -> str | None:
     """把模型写的罪名对齐到检索条文自带的规范罪名。
 
@@ -241,7 +309,7 @@ def asserts_affirmative(text: str) -> bool:
 def unbacked_charges(
     analysis: dict,
     crime_vocab: set[str],
-    charge_of: dict[str, str] | None = None,
+    charges_of: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """结论里点名、却没有任何条文支撑的罪名。
 
@@ -265,23 +333,34 @@ def unbacked_charges(
     实测吃过这个亏 —— 第一版把 possible_charges 也算支撑，模型只要把结论里的
     罪名同时塞进备选表，检查就失效了。
 
-    ⚠️ 已知盲区：罪名词表来自**原文的【】标记，而一个条文只标一个罪名**。
-    刑法常一条含多罪名（第114条标的是【放火罪】，同条还有决水/爆炸/投放危险物质/
-    以危险方法危害公共安全），那些没被标记的罪名认不出来 —— 实测 k14 写
-    「以危险方法危害公共安全罪」就漏掉了。
+    ⚠️ 曾有过一个盲区（**2026-09-25 已修**）：罪名词表原先只取条文的
+    `charge` 字段，而**一个条文只存一个罪名**。刑法常一条含多罪名 ——
+    第 114 条存的是「放火罪」，同条正文里还有决水/爆炸/投放危险物质/
+    以危险方法危害公共安全，那些认不出来（实测 k14 写
+    「以危险方法危害公共安全罪」就漏掉了）。
+
     曾试图改用正则从结论里抽罪名来绕过，**结果是灾难**：正则贪婪，
     把「可能构成过失致人死亡罪」整串当成罪名，泛称和正常结论全部误报。
-    要真正解决得引入两高《罪名规定》那份完整罪名词表 —— 那是数据工作，不是代码。
+
+    真正的解法比预想便宜得多：**罪名本来就写在条文正文的【】标记里，
+    只是没读全**（第 114 条正文里就有那四个）。改用 `charge_names()`
+    取全部标记后，词表 341 → 484 个，k14 那条也不再漏。
+    **不需要外挂两高《罪名规定》** —— 那份清单的价值在于"权威且完整"，
+    而这里要的只是"认得出来"，正文标记已经够用。
+    **⚠️ 别再用正则从结论里抽罪名** —— 那条路已经证明是有害的。
     """
     named = {c for c in crime_vocab if c in (analysis.get("conclusion") or "")}
     if not named:
         return set()
 
+    # backed 用条文里**全部**罪名的写法（`charge_names`），不是只有 charge。
+    # 判据是"读者能不能在这份报告里核对该罪名"—— 引用的条文正文里就写着
+    # 【该罪】，读者当然核对得了，算 backed 是忠实的。
+    # 只认 charge 会反向出错：引了第 114 条、结论写「决水罪」，
+    # charge 是「放火罪」，于是把一个**有支撑**的结论误报成没支撑。
     backed: set[str] = set()
     for nid in analysis.get("cited_ids") or []:
-        c = (charge_of or {}).get(nid)
-        if c:
-            backed.add(c)
+        backed |= set((charges_of or {}).get(nid) or ())
     if analysis.get("charge"):
         backed.add(analysis["charge"])
 
@@ -295,7 +374,7 @@ def verify(
     banned=None,
     allowed_charges: set[str] | None = None,
     crime_vocab: set[str] | None = None,
-    charge_of: dict[str, str] | None = None,
+    charges_of: dict[str, set[str]] | None = None,
     hits=None,
 ) -> Verdict:
     v: list[str] = []
@@ -328,7 +407,7 @@ def verify(
 
     # 2d) 结论点名了没有条文支撑的罪名 —— 大前提撑不住结论（刑事特有）
     if crime_vocab:
-        un = unbacked_charges(analysis, crime_vocab, charge_of)
+        un = unbacked_charges(analysis, crime_vocab, charges_of)
     else:
         un = set()
     if un:

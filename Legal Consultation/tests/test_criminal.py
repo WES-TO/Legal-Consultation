@@ -300,8 +300,10 @@ def test_unbacked_charge(r: Retriever) -> None:
     纯逻辑，不调模型。用例全部来自实测（tools/benchmark.py 那 30 条的
     真实失败），这条检查就是照着它们设计出来的 —— 不是想象出来的规则。
     """
-    vocab = {n.charge for n in r.norms if verify.is_charge_name(n)}
-    charge_of = {n.id: n.charge for n in r.norms if verify.is_charge_name(n)}
+    vocab: set[str] = set()
+    for n in r.norms:
+        vocab |= verify.mentioned_charges(n)
+    charge_of = {n.id: verify.charge_names(n) for n in r.norms}
 
     # k04 原型：案情是投毒杀人，引用的却只有【非法拘禁罪】，结论写「未构成故意杀人罪」
     k04 = {"conclusion": "未构成故意杀人罪。", "cited_ids": ["crim_238"]}
@@ -339,16 +341,28 @@ def test_unbacked_charge(r: Retriever) -> None:
            not verify.unbacked_charges(
                {"conclusion": txt, "cited_ids": []}, vocab, charge_of))
 
-    # ⚠️ 已知盲区，**故意留着**：罪名词表来自原文的【】标记，而一个条文只标一个罪名。
-    # 第114条标的是【放火罪】，同条还有决水/爆炸/投放危险物质/以危险方法危害公共安全——
-    # 后几个认不出来，所以下面这条不会被拦（实测 k14 就是这么漏的）。
-    # 曾试图改用正则从结论里抽罪名绕过，结果正则贪婪，把「可能构成过失致人死亡罪」
-    # 整串当罪名，泛称和正常结论全部误报，只好回退。
-    # **哪天引入两高《罪名规定》的完整词表，这条断言会变红，提醒可以把盲区补上。**
+    # ---- 原「已知盲区」，2026-09-25 已修 ----
+    # 这里原来是一条**故意留着会通过**的断言：第 114 条只存了「放火罪」，
+    # 同条正文里的决水/爆炸/投放危险物质/以危险方法危害公共安全认不出来，
+    # 所以 k14 那种写法漏报。注释里写着
+    #「哪天引入两高《罪名规定》的完整词表，这条断言会变红」——
+    # 结果真正的解法比预想便宜：**罪名本来就写在条文正文的【】标记里，
+    # 只是原先只读了 `charge` 一个字段**。改用 `charge_names()` 读全部标记后，
+    # 词表 341 → 484，这条断言如期变红，于是就地翻成"应当报出"。
     k14 = {"conclusion": "甲的行为构成以危险方法危害公共安全罪。",
            "cited_ids": ["crim_14"]}
-    ck("未支撑罪名：已知盲区 —— 同一条文里的其它罪名认不出（词表局限）",
-       not verify.unbacked_charges(k14, vocab, charge_of))
+    ck("未支撑罪名：同条非首罪名现在**认得出来**了（原盲区已修）",
+       "以危险方法危害公共安全罪" in verify.unbacked_charges(k14, vocab, charge_of))
+
+    # 反向也要对：引了第 114 条再说「决水罪」，读者在该条正文里核对得到，
+    # **不该**报未支撑。只认 charge 字段的年代，这条会被误报（charge 是「放火罪」）。
+    ck("未支撑罪名：引 114 条说「决水罪」算有支撑（不误报）",
+       not verify.unbacked_charges(
+           {"conclusion": "甲的行为构成决水罪。", "cited_ids": ["crim_114"]},
+           vocab, charge_of))
+
+    ck("未支撑罪名：词表已覆盖同条的全部罪名",
+       len(vocab) >= 480, f"{len(vocab)} 个罪名")
 
 
 def main() -> int:

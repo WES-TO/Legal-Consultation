@@ -140,9 +140,18 @@ def analyse(
     allowed_charges = {n.charge for n in hits if verify.is_charge_name(n)}
     # 库里全部罪名的词表（不止本次命中的）—— 用于检查"结论点名的罪名
     # 在报告里有没有条文支撑"。要全库词表，才认得出结论里冒出的任何罪名。
-    crime_vocab = {n.charge for n in retriever.norms if verify.is_charge_name(n)}
-    # 本次命中条文的 id → 罪名，用于判断"被引用的条文算不算支撑"
-    charge_of = {n.id: n.charge for n in hits if verify.is_charge_name(n)}
+    #
+    # ⚠️ 识别与支撑用**两个不同**的函数，别合并：
+    #    · 识别要宽 —— 用 `mentioned_charges()`，正文里出现过的罪名都算，
+    #      才认得出结论里冒出的任何写法（341 → 484 个，修掉 k14 的漏报）；
+    #    · 支撑要严 —— 用 `charge_names()`，只认条文**自身**的罪名，
+    #      不认中段援引的（第 238 条中段写着【故意杀人罪】，但那是叫你去
+    #      看第 232 条，不是本条的依据）。取宽会让 k04 那种报告蒙混过关。
+    crime_vocab: set[str] = set()
+    for n in retriever.norms:
+        crime_vocab |= verify.mentioned_charges(n)
+    # 本次命中条文的 id → 该条**自身**的罪名，用于判断"被引用的条文算不算支撑"
+    charges_of = {n.id: verify.charge_names(n) for n in hits}
     norms_block = retriever.block(hits)
 
     # 2) LLM 调用：拆事实 + 选条 + 拆要件 + 判要件 + 提争点。
@@ -215,7 +224,7 @@ def analyse(
     banned = getattr(mode, "banned_phrases", None)
     verdict = verify.verify(analysis, allowed, banned=banned,
                             allowed_charges=allowed_charges,
-                            crime_vocab=crime_vocab, charge_of=charge_of,
+                            crime_vocab=crime_vocab, charges_of=charges_of,
                             hits=hits)
     if not verdict.passed:
         analysis = verify.sanitize(analysis, allowed, allowed_charges)
@@ -224,7 +233,7 @@ def analyse(
         analysis = dict(analysis, verdicts=derive_verdicts(analysis, hits))
         verdict = verify.verify(analysis, allowed, banned=banned,
                                 allowed_charges=allowed_charges,
-                                crime_vocab=crime_vocab, charge_of=charge_of,
+                                crime_vocab=crime_vocab, charges_of=charges_of,
                                 hits=hits)
         if not verdict.passed:
             analysis = dict(analysis, conclusion="")
