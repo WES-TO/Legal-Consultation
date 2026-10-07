@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mvp import analyse as A  # noqa: E402
-from mvp import config, render, rules, verify  # noqa: E402
+from mvp import config, modes, render, rules, verify  # noqa: E402
 from mvp.norms import Retriever, cn_num_to_int, tokenize  # noqa: E402
 
 PASS, FAIL = "✅", "❌"
@@ -349,6 +349,10 @@ OUT_OF_SCOPE = [
     "公司股权转让需要什么手续",
     "对行政处罚不服怎么复议",
     "偷东西被抓了会判几年",
+    # ⚠️ 2026-10-07 补进来的：**这条才是真的贴着门槛的那条**（26.1，距门槛 1.6）。
+    #    原先那 5 条离门槛都有 7 分以上，门槛往下挪一点点它们照样被拒 ——
+    #    换句话说旧列表**测不出"库外余量被吃掉"**。真正会先漏的就是它。
+    "政府招标投标的程序规定",
 ]
 
 # 在库探针：民法典全量入库后这些都该答得出来。
@@ -360,7 +364,18 @@ IN_SCOPE = [
     "老人去世没留遗嘱，房子怎么分",
     "房东不退我押金",
     "邻居家的狗把我咬伤了，医药费谁出",
+    # ⚠️ 2026-10-07 补进来的两条是 50 条真实案例集里的**地板**
+    #    （n14 借用物 / n29 遗失物，都是 29.3，距门槛 1.6）。
+    #    原来那 5 条最低也有 41.5 分，同样测不出"在库余量被吃掉"。
+    "甲向乙借用电动车使用，使用过程中甲不慎将车辆摔坏。乙要求甲赔偿修车费用，甲拒不赔付。",
+    "甲不慎将钱包遗失，内有现金3000元，被乙拾得，乙拒不返还。",
 ]
+
+# 两侧余量的**下限**（分）。实测：库外最高 26.1（招标）、在库最低 29.3（借用物/遗失物），
+# 门槛 27.7 → 两侧各剩 **1.6** 分。
+# ⚠️ 这里取 1.0 而不是 1.6：这是**回归网**，不是标定值的复读。留 0.6 分容差，
+#    意思是"余量被吃掉六成以上"才报红，免得改一个字的措辞就得重标一遍门槛。
+MARGIN = 1.0
 
 
 def test_relevance_gate(r: Retriever) -> None:
@@ -384,6 +399,58 @@ def test_relevance_gate(r: Retriever) -> None:
     missed = [q[:14] for q in IN_SCOPE if not r.search(q)]
     ck(f"在库问题能答（{len(IN_SCOPE)} 条探针，防门槛过高）",
        not missed, "；".join(missed) or "全部命中")
+
+
+def test_threshold_margins(r: Retriever) -> None:
+    """断层**余量**回归网（2026-10-07 建）。
+
+    为什么单独立一条：上面 `test_relevance_gate` 只保证"极值还在门槛两侧"，
+    保证不了"还剩多少余量"。余量薄到 0.1 分它照样全绿，而下一次改库或加同义词
+    就翻车 —— 这个项目正是这么翻的：
+
+      2026-10-07 修 BM25 重复词累加后，刑事侧地板从 **27.7 掉到 25.4**，
+      比库外最高（涉外 25.9）还低，**断层整个消失**。旧断言一条没红 ——
+      因为那两条案例都不在它手挑的 5 条探针里（离门槛 7~50 分）。
+
+    所以这一条的探针列表专门挑**贴着门槛走**的：库外取最高分那条（招标 26.1）、
+    在库取最低分那两条（借用物/遗失物 29.3）。
+    """
+    thr = r.tuning.min_relevance
+
+    def top(q: str) -> float:
+        s = r.search_scored(q)
+        return s[0][1] if s else 0.0
+
+    hi_out, q_out = max((top(q), q) for q in OUT_OF_SCOPE)
+    ck(f"库外侧余量 ≥ {MARGIN:g} 分（实测最高 {hi_out:.1f} / 门槛 {thr:g}）",
+       hi_out < thr - MARGIN,
+       f"{hi_out:.1f} vs 上限 {thr - MARGIN:.1f}  {q_out[:16]}")
+
+    lo_in, q_in = min((top(q), q) for q in IN_SCOPE)
+    ck(f"在库侧余量 ≥ {MARGIN:g} 分（实测最低 {lo_in:.1f} / 门槛 {thr:g}）",
+       lo_in > thr + MARGIN,
+       f"{lo_in:.1f} vs 下限 {thr + MARGIN:.1f}  {q_in[:16]}")
+
+
+def test_norm_schema() -> None:
+    """法条条目字段完整性 —— **三个库各跑一遍**。
+
+    11 条法条（民间借贷规定 3 + 民诉法 1 + 劳动合同法 7）缺 `source` /
+    `effective_from` 能躺几个月没人发现，原因就是全项目**零字段校验**：
+    那两项只在 API 返回的 JSON 里显示成 null，界面上一个像素都看不到。
+
+    ⚠️ 顺带说明为什么把 `text` 也一起查：同一批里还查出两条**正文残缺**
+    （`lcl_47` 缺第 2、3 款、`lcl_38` 缺第 2 款）。那比缺元数据严重得多 ——
+    残缺的原文会进 BM25 索引、进提示词、**进报告的「大前提」**，
+    正是红线 1（法条原文绝不交给模型生成、只从库里取）要防的事。
+    """
+    for m in modes.all_modes():
+        rr = Retriever(m.norms_file, tuning=m.tuning)
+        bad = [n.id for n in rr.norms
+               if not n.source or not n.effective_from or not (n.text or "").strip()]
+        ck(f"[{m.key}] {len(rr.norms)} 条法条字段齐全（source/effective_from/正文）",
+           not bad,
+           f"缺 {len(bad)} 条：{bad[:8]}{'…' if len(bad) > 8 else ''}")
 
 
 def test_verdict_selfconsistency(r: Retriever) -> None:
@@ -467,8 +534,10 @@ def main() -> int:
     test_tokenize()
     r = Retriever()
     ck("法条库无重复 id 且条数合理", len(r.norms) >= 20, f"{len(r.norms)} 条")
+    test_norm_schema()
     test_retrieval(r)
     test_relevance_gate(r)
+    test_threshold_margins(r)
     test_verdict_selfconsistency(r)
     test_verify()
     test_rules()

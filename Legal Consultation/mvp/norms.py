@@ -113,6 +113,16 @@ class BM25:
         }
 
     def _score(self, q: list[str], i: int) -> float:
+        """★ 对 `q` 里**每一个元素**求和，重复元素会被重复累加 —— 这是刻意的。
+
+        标准 BM25 按唯一词求和，所以这个循环看着像个 bug，**但它不是**：
+        `q` 的"重复"是 `search_scored` 用来表达权重的手段（同义词扩展词与用户
+        原话的交叉命中计两次 = 扩展那一路的加权）。在 `q` 进来之前去重就对了，
+        在这里去重等于把扩展路的权重抹平 —— 实测会让"能判缓刑吗"从刑事改判回
+        民事（见 `search_scored` 里那段注释）。
+
+        想"顺手修好"这里的话，请先读 `search_scored` 的第 2 步。
+        """
         s = 0.0
         tf, length = self.tf[i], self.len[i]
         for w in q:
@@ -124,6 +134,16 @@ class BM25:
         return s
 
     def search(self, q: list[str], k: int) -> list[tuple[int, float]]:
+        """按分数降序取前 k，返回 **`[(下标, 分数)]`**。**不做任何去重**，理由见 `_score`。
+
+        ⚠️ 别往这里加 `set()` / `dict.fromkeys()`：去重的职责在调用方
+        （`search_scored`），它还必须保住扩展词与原话的交叉重复。
+
+        ⚠️ 注意元组顺序：`scored` 里存的是 `(分数, 下标)`（为了直接按 -x[0] 排序），
+        所以下面必须写成 `for s, i in`。写成 `for i, s in` 会把这个顺序翻过来 ——
+        调用方 `for idx, score in self.bm25.search(...)` 就会拿浮点分数当下标，
+        报 `TypeError: list indices must be integers or slices, not float`。
+        """
         scored = [(self._score(q, i), i) for i in range(self.N)]
         scored.sort(key=lambda x: (-x[0], x[1]))
         return [(i, s) for s, i in scored[:k] if s > 0]
@@ -462,10 +482,31 @@ class Retriever:
                 ranks[self._index[nid]] = self.tuning.cite_hit_score
 
         # 2) BM25 语义命中（原查询 + 同义词扩展）
-        toks = tokenize(query)
+        #
+        # ★ 查询侧必须按**唯一词**求和（2026-10-07 修）。`BM25._score` 是 `for w in q:`，
+        #   遍历的是传进来的整个 token 列表 —— 同一个词出现几次就累加几次，而每一项
+        #   都是已饱和的分。实测：40 段重复的样板文字能把无关条文顶到 **209 分**
+        #   （门槛才 27），长文档分析里真正相关的句子因此被挤掉。
+        #   见 tests/test_docparse.py 的两条断言。
+        #
+        # ⚠️ 但**不能把整个列表一把去重** —— 同义词扩展的重复是在承重的：
+        #     tokenize("能判缓刑吗") = ['能判','缓刑']，expand() 又追加了 '缓刑'，
+        #     这个"计两次"让刑事侧拿到 32.46 分；全量去重后掉到 24.00，跌破刑事门槛，
+        #     mode_detect.refine_by_retrieval 会把这句话**从刑事改判回民事**
+        #     （tests/test_criminal.py 守着这条路由）。
+        #     那正是"扩展词"相对"用户原话"的加权，去掉它等于砍掉一路召回。
+        #
+        # 所以分三步走：问句内部去重 → 扩展词各自去重 → 两段拼接（交叉命中仍计两次）。
+        # dict.fromkeys 保序，求和顺序确定，输出仍然可复现。
+        #
+        # 【将来】正解是把扩展做成独立的带权一路：score = bm25(unique_q) + w * bm25(unique_ex)，
+        #   而不是靠"塞重复 token"来加权。本轮只做去重，不动加权结构。
+        q = list(dict.fromkeys(tokenize(query)))
+        ex: list[str] = []
         for extra in self.expand(query):
-            toks.extend(tokenize(extra))
-        for idx, score in self.bm25.search(toks, k=k * 3):
+            ex.extend(tokenize(extra))
+        ex = list(dict.fromkeys(ex))
+        for idx, score in self.bm25.search(q + ex, k=k * 3):
             ranks[idx] = ranks.get(idx, 0.0) + score
 
         # 3) 时效信号加权：用户问"过了多久/还能不能告"时，

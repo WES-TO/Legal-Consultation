@@ -174,6 +174,14 @@ def main() -> int:
     ck("提示词文件存在", m.prompt_file.exists())
     ck("Schema 文件存在", m.schema_file.exists())
 
+    # 门槛钉住自己的标定常量（2026-10-07）：**动门槛就必须动这一行**。
+    # 程序档是 2026-10-07 修 BM25 重复词累加后**唯一没有重标**的一档 ——
+    # 去重确实改了些分数（羁押期限 97.8 → 92.0），但决定断层的那两个极值
+    # 前后完全一致（在库最低 14.0 回避 / 库外最高 6.2 股权），中点 10.1 ≈ 10.0。
+    # 所以这条断言同时也是一份记录："这一档当时是特地为它复核过、结论是不用动的"。
+    ck("程序门槛等于自己的标定常量 10.0",
+       m.tuning.min_relevance == 10.0, f"{m.tuning.min_relevance}")
+
     proc = Retriever(m.norms_file, tuning=m.tuning)
     test_library(proc)
     test_retrieval(proc)

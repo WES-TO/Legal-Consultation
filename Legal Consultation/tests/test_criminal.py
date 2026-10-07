@@ -82,6 +82,52 @@ def test_relevance_gate(r: Retriever) -> None:
         ck(f"库外问题被拒：{q}", not r.search(q), f"最高分 {r.last_top_score:.1f}")
 
 
+# 贴着门槛走的探针（2026-10-07 建）。上面那 3 条离门槛有十几分，
+# **测不出"余量被吃掉"** —— 门槛往下挪几分它们照样被拒。
+CRIM_OUT_OF_SCOPE = [
+    # 全项目离刑事门槛最近的问题：25.9，距 26.5 只有 0.6 分。
+    "外国人跟我打官司适用哪国法律",
+    "政府招标投标的程序规定",
+]
+
+# 在库那一侧取 50 条真实案例集里的**地板**（k79/k81，都是 27.7），
+# 外加 k90 —— 它是 2026-10-07"BM25 去重把地板打到库外之下"的真案例
+# （去重后 25.4 < 库外最高 25.9，断层消失），修法是补一条加权规则，
+# 见 CRIMINAL_PRIORITY_RULES 末组。这条现在是回归哨兵：
+# 谁把那条规则删了，它立刻掉出门槛，这条断言就红。
+CRIM_IN_SCOPE = [
+    "甲聚众多人斗殴，打斗过程中甲将对方一人打成重伤。",
+    "甲私自砍伐自家自留山上的树木，没有办理采伐许可证，采伐数量较大。",
+]
+
+# 两侧余量的下限（分）。实测：库外最高 25.9、在库最低 27.7 → 门槛 26.5 下
+# 分别剩 **0.6 / 1.2** 分。这里取 0.5 —— 刑事侧上余量本来就只有 0.6，
+# 这是如实记录下界，不是保守。
+MARGIN = 0.5
+
+
+def test_threshold_margins(r: Retriever) -> None:
+    """断层**余量**回归网（2026-10-07 建）。理由与民事侧同名函数相同。
+
+    民事侧余量是 1.6/1.6，刑事侧只有 **0.6/1.2** —— 更薄，所以更该钉住。
+    """
+    thr = r.tuning.min_relevance
+
+    def top(q: str) -> float:
+        s = r.search_scored(q)
+        return s[0][1] if s else 0.0
+
+    hi_out, q_out = max((top(q), q) for q in CRIM_OUT_OF_SCOPE)
+    ck(f"库外侧余量 ≥ {MARGIN:g} 分（实测最高 {hi_out:.1f} / 门槛 {thr:g}）",
+       hi_out < thr - MARGIN,
+       f"{hi_out:.1f} vs 上限 {thr - MARGIN:.1f}  {q_out[:16]}")
+
+    lo_in, q_in = min((top(q), q) for q in CRIM_IN_SCOPE)
+    ck(f"在库侧余量 ≥ {MARGIN:g} 分（实测最低 {lo_in:.1f} / 门槛 {thr:g}）",
+       lo_in > thr + MARGIN,
+       f"{lo_in:.1f} vs 下限 {thr + MARGIN:.1f}  {q_in[:16]}")
+
+
 def test_verify(r: Retriever) -> None:
     allowed = {"crim_233", "crim_16"}
     ok = verify.verify(
@@ -403,13 +449,23 @@ def main() -> int:
     ck("民事门槛取自 config，未被刑事模式覆盖",
        small.tuning.min_relevance == config.MIN_RELEVANCE_SCORE,
        f"{small.tuning.min_relevance} vs config {config.MIN_RELEVANCE_SCORE}")
-    # 原先这里断言「刑事门槛 > 民事门槛」。**那条断言已经不成立也不再有意义**：
-    # 两个模式各自的库规模不同（民事 1271 条 / 刑事 506 条），BM25 分数标尺随语料变化，
-    # 跨库比较绝对分数是拿苹果比橘子。真正要守的是"刑事门槛是独立标定的"，
-    # 不是"它比另一个库的数字大"。
-    ck("刑事门槛独立标定，不与民事共用",
-       big.tuning.min_relevance != small.tuning.min_relevance,
-       f"刑事 {big.tuning.min_relevance} / 民事 {small.tuning.min_relevance}")
+    # 原先这里断言「刑事门槛 > 民事门槛」，后来放宽成 `!=`。**两种写法都不够**：
+    # `!=` 在两种情况下会误导 ——
+    #   · 两库标定后恰好撞成同一个数（完全可能，也该允许）→ 无端报红；
+    #   · 谁真去改标定，只要改完两个数仍不相等，它就一声不吭。
+    # 真正要守的是"**每个门槛都等于它自己那份标定结论**"，而不是两个数的大小关系
+    # （民事 1271 条 / 刑事 506 条，BM25 标尺随语料变，跨库比绝对分是拿苹果比橘子）。
+    # 所以改成各自钉常量：**动门槛就必须动这一行**，改动被逼着显形。
+    #
+    # ⚠️ 民事钉的是 config.CALIBRATED_MIN_RELEVANCE，**不是** config.MIN_RELEVANCE_SCORE
+    #    —— 后者可被 LEGAL_MIN_RELEVANCE_SCORE 环境变量覆盖，钉它等于让
+    #    "设个环境变量"就能把断言悄悄调绿。
+    ck("民事门槛等于 config 的标定常量",
+       small.tuning.min_relevance == config.CALIBRATED_MIN_RELEVANCE,
+       f"{small.tuning.min_relevance} vs 标定 {config.CALIBRATED_MIN_RELEVANCE}")
+    ck("刑事门槛等于自己的标定常量 26.5",
+       big.tuning.min_relevance == 26.5,
+       f"{big.tuning.min_relevance}")
 
     r = _retr()
     civil = Retriever(small.norms_file, tuning=small.tuning)
@@ -417,6 +473,7 @@ def main() -> int:
     test_retrieval(r)
     test_related_norms(r)
     test_relevance_gate(r)
+    test_threshold_margins(r)
     test_verify(r)
     test_unbacked_charge(r)
     test_derive_charge(r)
