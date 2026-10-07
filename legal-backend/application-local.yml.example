@@ -1,0 +1,45 @@
+# ============================================================================
+# 本地配置**模板** —— 复制成 application-local.yml，再填自己的值。
+#
+#   application-local.yml      已 gitignore（含访问口令，不进仓库）
+#   application-local.yml.example  本文件，进仓库
+#
+# 由 application.yml 的 `spring.config.import: optional:file:./application-local.yml`
+# 引入，相对的是网关进程的工作目录，也就是 legal-backend/。
+# ============================================================================
+
+legal:
+  auth:
+    enabled: true
+
+    # ------------------------------------------------------------------
+    # 键 = 口令的 SHA-256 十六进制；值 = 用户名（会显示在历史页与审计日志里）。
+    # 一个人一条 —— 报告是按"人"隔离的，共用口令等于共用报告列表。
+    #
+    # 生成一条口令的哈希（刻意走与运行时同一份代码，避免"命令算出来的和
+    # 过滤器算的不一样"这种最难查的错）：
+    #
+    #   cd legal-backend
+    #   mvn -q -DskipTests package
+    #   java -cp target/classes com.legal.gateway.auth.PassphraseHash "你的口令"
+    #
+    # 生成一条够长的随机口令：
+    #
+    #   powershell -Command "-join ((48..57)+(65..90)+(97..122) | Get-Random -Count 24 | % {[char]$_})"
+    #
+    # ⚠️ 请用 **16 位以上的随机串**。这里存的是单轮 SHA-256，不做加盐 KDF ——
+    #    拿到哈希就能跑字典，短口令等于没有口令。这是刻意的取舍（威胁模型是
+    #    "同事之间别互相看见报告"，不是"防对面有算力"），代价就是口令必须够长。
+    #
+    # ⚠️ 换人 / 换口令：删掉旧键、加一个新键即可，不需要重启也没关系
+    #    （配置是启动时读一次，改完重启生效）。
+    # ------------------------------------------------------------------
+    users:
+      # "把这里换成 java -cp target/classes com.legal.gateway.auth.UserDirectory 打印出来的那串": "张三"
+      # "第二条口令的哈希": "李四"
+
+    # 旧报告（改造之前那批、审计里没有归属字段的）是否对所有人可见。
+    #   true  = 保持改造前的行为 —— 默认值就写在 application.yml 里，这里不用重复。
+    #   false = 旧记录谁都不显示，包括你自己。
+    # ⚠️ 改成 false 之前先想清楚：out/ 里绝大多数是你自己的历史记录。
+    # share-legacy-reports: false

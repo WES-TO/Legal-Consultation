@@ -18,6 +18,11 @@ spring:
   threads:
     virtual:
       enabled: true
+  config:
+    # ★ 访问口令放这里 —— 这个文件**不进仓库**（已在 legal-backend/.gitignore）。
+    #   optional: 前缀表示"文件不存在也照常启动"，所以新克隆的机器不会因此起不来。
+    #   格式与生成方法见同目录的 application-local.yml.example。
+    import: optional:file:./application-local.yml
 
 legal:
   # ---- Python 分析服务（仅本机，不对外）----
@@ -40,6 +45,33 @@ legal:
   # 前端产物尚未打进 jar（那是方案的步骤 6）。开启回退本身无害，
   # 没有 index.html 时静态资源请求会正常 404。
   spa-enabled: true
+
+  # ---- 访问闸门：决定把系统给别人用之前必须开 ----
+  #   拦住谁能连上 8080（在此之前是"谁能连上谁就有完整权限"），
+  #   并让报告能按人隔离（见 ReportController 的归属过滤）。
+  auth:
+    # ⚠️ 打开但一条口令都没配时是 **fail-closed**：所有 /api/** 一律 401，
+    #   而不是"没人能过就放行"。这不是 bug —— 见 AuthProperties 的 javadoc。
+    #   临时关掉（回到改造前的形态）就把这里改成 false，不需要动代码。
+    enabled: true
+
+    # ⚠️ **口令不写在这里**，这个文件是进仓库的。真实口令在
+    #   legal-backend/application-local.yml（已 gitignore，由上面的 config.import 引入）。
+    #   生成一条口令的哈希（走的是与运行时同一份代码，不会算出不一样的哈希）：
+    #     cd legal-backend
+    #     mvn -q -DskipTests package
+    #     java -cp target/classes com.legal.gateway.auth.PassphraseHash "你的口令"
+    #   然后把它贴成 users 的键、人名做值：
+    #     legal.auth.users: {"<sha256 hex>": "张三"}
+    users: {}
+
+    # 审计里**没有归属字段**的旧报告（2026-10-07 改造之前那 60 多份）是否对所有人可见。
+    #   true  = 保持改造前的行为（默认）。改造前报告本来就是全量可见的，
+    #           而且 out/ 里绝大多数是机主自己的历史记录 —— 设成 false 会连他自己都看不见。
+    #   false = 旧记录谁都不显示。
+    #   ⚠️ 这是机主知情后选的口径：旧记录里含真实案情，三人以上可访问时等于公开历史咨询。
+    #      想反悔只改这一行。
+    share-legacy-reports: true
 
 logging:
   level:
