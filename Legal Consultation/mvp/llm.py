@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import threading
 import time
 from typing import Any
 
@@ -60,6 +61,16 @@ class CloudUnavailable(LLMError):
 
     ⚠️ **不含 TruncatedError**：截断是采样没收住，本地 7b 更慢也更不会写，
     回落过去只是把 46 秒再烧一遍。截断该由 analyse.py 原地重试。
+    """
+
+
+class CloudTimeout(CloudUnavailable):
+    """云端**整条请求超了总时限**。
+
+    ★ 单独一个类型，因为它的重试策略和别人相反：**不重试，直接回落**。
+      429/5xx 是"这一下不顺，退避一下再来"；而一条挂满 3 分钟没吐一个字的连接，
+      再等它 3 分钟几乎不会变成好事，倒是有可能一路挂到服务端 10 分钟的上限。
+      实测踩过：基准测试里有一条**整整挂了 20 分钟**。
     """
 
 
@@ -111,6 +122,47 @@ def _user_id(user: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 # 模型目录（前端下拉 + /api/v1/models 的数据源）
 # ---------------------------------------------------------------------------
+def _bench_metrics(model_id: str) -> dict | None:
+    """从 `out/bench` 的评测汇总里算这个模型的**实测表现**。没有评测就返回 None。
+
+    ★ 为什么不把"答得怎么样"写死在标签里：这个项目已经栽过一次 ——
+      `ConsultView` 把刑事门槛写死成 14，后来门槛重标成 26.5，那条线就一直画在错的
+      位置上，而且**不会有人发现**（一个写死的数字不会跟着标定变）。
+      模型的实测表现比门槛变得还勤（换机器、改提示词、重标检索都会变），
+      写死等于给未来的自己埋一个看不见的谎。所以这里每次去读现成的评测结果：
+      跑完 `tools/benchmark.py`，界面上的介绍自己就更新了。
+
+    文件名约定与 `tools/benchmark.py` 的 tag 一致：`:` `.` `/` 全换成 `-`
+    （它那边只换前两个，云端模型 id 带 `/` 会让报告写进不存在的子目录 ——
+    这个 bug 已经修了，两处的规则现在必须保持一致）。
+    """
+    tag = model_id.replace(":", "-").replace(".", "").replace("/", "-")
+    f = config.BENCH / f"{tag}-summary.json"
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, list) or not data:
+        return None
+
+    ran = [s for s in data if not s.get("error")]
+    if not ran:
+        return None
+    cites = [len(s.get("cited_ids") or []) for s in ran]
+    elapsed = [s["elapsed_s"] for s in ran if isinstance(s.get("elapsed_s"), (int, float))]
+    return {
+        "n": len(data),
+        "ran": len(ran),
+        # 被检索门槛拒掉的条数 —— 那是**检索层**的事，不是模型答错了，
+        # 所以单独一个数，不和"闸门没通过"混在一起。
+        "refused": len(data) - len(ran),
+        "gate_passed": sum(1 for s in ran if s.get("passed")),
+        "no_cite": sum(1 for c in cites if c == 0),
+        "elapsed_med": round(sorted(elapsed)[len(elapsed) // 2], 1) if elapsed else None,
+        "scope": "内置 30 条（民事 15 + 刑事 15）",
+    }
+
+
 def catalog() -> list[dict]:
     """可用模型清单。云端来自配置（静态），本地来自 Ollama 的**实况**。
 
@@ -122,23 +174,45 @@ def catalog() -> list[dict]:
     for e in config.CLOUD_MODELS:
         out.append({
             "id": e["id"], "model": e["model"], "label": e["label"],
+            "tier": e["tier"], "tier_order": e["tier_order"],
             "note": e["note"], "provider": "deepseek", "thinking": bool(e["thinking"]),
             "available": key_ok,
             "unavailable_reason": "" if key_ok else "服务端未配置 DEEPSEEK_API_KEY",
+            # 实测表现（来自 out/bench 的评测汇总，没有就是 None）
+            "measured": _bench_metrics(e["id"]),
         })
 
     h = health()
+    # ⚠️ **向量模型不能出现在这里**。`/api/tags` 把 bge-m3 也列出来了，
+    #   但它是拿来算 embedding 的，不能对话 —— 用户选中它必然失败，
+    #   而且是那种"点了没反应"的失败（看不到原因）。
+    skip = {config.EMBED_MODEL, config.EMBED_MODEL.split(":")[0]}
     for m in (h["models"] if h["ok"] else []):
+        if m.split(":")[0] in skip:
+            continue
         out.append({
             "id": f"ollama/{m}", "model": m,
-            # ★ 标签里必须写明代价（免费 / 要排队），见《方案》§8.2③「用户知情才叫选择」。
-            #   具体秒数不写死在这里 —— 它是机器和模型的函数，前端有 /health 的
-            #   实测 EMA 可用，写死一个数会随标定/换模型立刻变假。
-            "label": f"本地 {m}（免费 · 需排队）",
-            "note": "本机推理，案情不出本机；这台机器一次只能跑一个推理",
+            "measured": _bench_metrics(f"ollama/{m}") or _bench_metrics(m),
+            # 标签只写**不会变**的代价（免费 / 要排队）；秒数交给 measured，
+            # 前端把它拼进第二行。写死一个数会随换模型/换机器立刻变假。
+            # ★ 档次排在最前（tier_order 10 < 云端所有档）：
+            #   "案情能不能出本机"是用户要回答的**第一个**问题，
+            #   本地档排在最后面会逼他先读完四个云端档才看到它。
+            "tier": "免费 · 本地" if m == config.MODEL else "仅验链路",
+            "tier_order": 10 if m == config.MODEL else 90,
+            "label": f"本地 {m}",
+            # ★ 第二行 = "什么时候选它"。默认档和更小的档建议完全不同：
+            #   小模型实测会一句法条都不引，只能验链路 —— 这条必须写明，
+            #   否则用户看到"更快"就去用了，然后拿到一份被闸门撤回的结论。
+            "note": ("案情不想出本机时选它（免费，但要排队）"
+                     if m == config.MODEL else
+                     "只用来验链路：答得反的概率明显更高，别用于正式分析"),
             "provider": "ollama", "thinking": False,
             "available": True, "unavailable_reason": "",
         })
+    # ★ 按下拉里"一级级往上"的顺序排。用户是按需挑档次，不是按型号名挑，
+    #   所以次序必须是档次序，不是"本地在前/云端在前"或者字母序。
+    out.sort(key=lambda x: (x.get("tier_order", 999), x["id"]))
     return out
 
 
@@ -434,17 +508,49 @@ def _deepseek_chat(prompt: str, schema: dict, *, model_id: str, model: str, thin
         payload["user_id"] = user_id
 
     t0 = time.perf_counter()
+    deadline = timeout or config.DEEPSEEK_TIMEOUT
+    # ★ 必须自己掐表，**不能只靠 httpx 的 timeout**。
+    #
+    #   实测踩过：基准测试里有一条请求整整挂了 20 分钟。原因是官方文档里写过、
+    #   而这里一开始没接线的那一句 ——
+    #     「非流式请求在服务端排队期间会**持续返回空行**（keep-alive）」
+    #   而 httpx 的 read timeout 是"每收到一块数据就重新计时"的：服务端一直发空行，
+    #   那个 180 秒**永远不会触发**。于是请求一路挂到服务端的 10 分钟上限，
+    #   再乘上 3 次重试 —— 单条题就能吃掉半小时。
+    #
+    #   做法：到点直接 close 掉客户端，让阻塞中的读抛出来。
+    #   粗暴，但这是唯一不依赖"对端会不会发数据"的掐表方式。
+    aborted = {"hit": False}
+
+    def _abort() -> None:
+        aborted["hit"] = True
+        try:
+            c.close()
+        except Exception:  # noqa: BLE001
+            pass
+
     try:
-        with _client(timeout or config.DEEPSEEK_TIMEOUT, trust_env=True) as c:
-            r = c.post(
-                f"{config.DEEPSEEK_BASE_URL}/chat/completions",
-                json=payload,
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
+        with _client(deadline, trust_env=True) as c:
+            killer = threading.Timer(deadline, _abort)
+            killer.start()
+            try:
+                r = c.post(
+                    f"{config.DEEPSEEK_BASE_URL}/chat/completions",
+                    json=payload,
+                    headers={"Authorization": f"Bearer {api_key}"},
+                )
+            finally:
+                killer.cancel()
     except httpx.TimeoutException as e:
-        raise CloudUnavailable(
-            f"云端超时（>{timeout or config.DEEPSEEK_TIMEOUT:.0f}s）") from e
+        raise CloudTimeout(f"云端超时（>{deadline:.0f}s）") from e
     except httpx.HTTPError as e:
+        if aborted["hit"]:
+            # 是我们自己掐的表，不是网络断 —— 报错必须说清是哪种，
+            # 否则会被当成"网络不通"，去查错的方向。
+            raise CloudTimeout(
+                f"云端总时限到了（>{deadline:.0f}s 一个字都没返回），"
+                "已主动断开。官方说明：服务端排队期间会一直发空行，"
+                "所以这条连接再等下去多半也等不到东西。") from e
         raise CloudUnavailable(f"连不上云端：{e}") from e
 
     elapsed = time.perf_counter() - t0
@@ -550,6 +656,10 @@ def _deepseek_with_retry(prompt: str, schema: dict, *, model_id: str, model: str
             return _deepseek_chat(prompt, schema, model_id=model_id, model=model,
                                   thinking=thinking, timeout=timeout, api_key=api_key,
                                   user_id=user_id)
+        except CloudTimeout:
+            # ★ 超时**不重试**：一条挂满总时限、一个字都没吐的连接，
+            #   再等一轮几乎不会变成好事。直接回落本地，让用户尽快拿到结果。
+            raise
         except CloudUnavailable as e:
             last = e
             if attempt < _DEEPSEEK_MAX_RETRY:

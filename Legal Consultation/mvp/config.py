@@ -26,6 +26,9 @@ SCHEMA_DIR = ROOT / "schema"
 PROMPT_FILE = PROMPTS / "sys.md"
 SCHEMA_FILE = SCHEMA_DIR / "analysis.json"
 AUDIT_FILE = LOGS / "audit.jsonl"
+# 评测报告目录（tools/benchmark.py 写、llm.catalog() 读来算"实测表现"）。
+# ★ 提到这里是为了**单一来源**：以前它只在 benchmark.py 里定义过一份。
+BENCH = OUT / "bench"
 
 _ENV_FILE = ROOT / ".env"
 
@@ -142,6 +145,21 @@ CLOUD_FALLBACK = os.getenv("LEGAL_CLOUD_FALLBACK", "1") == "1"
 # 开着就要保证它**不进日志、不进审计、不下发给别的客户端**。
 ALLOW_USER_KEY = os.getenv("LEGAL_ALLOW_USER_KEY", "0") == "1"
 
+# ---- 熔断：每天最多花掉多少次云端调用 --------------------------------------
+# ★ **只管云端**。本地推理花的是电费（固定、且这台机器一次也只能跑一个），
+#   给它加配额只会挡住自己人；而云端每次调用都是真金白银、账单没有天然上限
+#   （《方案》§7.3）。所以这一道闸的判据是"花不花钱"，不是"用没用系统"。
+#
+# 0 = 不限。默认 50 次/天：按实测 ≈¥0.004/次，满额也就 ¥0.2/天（非高峰），
+# 既能挡住"某人写脚本刷你八万次"，又不至于挡住正常演示。
+DAILY_CLOUD_CALL_LIMIT = int(os.getenv("LEGAL_DAILY_CLOUD_CALLS", "50"))
+
+# 每人每天的上限。0 = 不限（默认）。
+# ⚠️ 默认关着是因为**它和上面那道闸管的是两件事**：上面挡的是账单，
+#   这一道管的是公平。人少时全局那道就够；人多到会互相挤掉额度时再打开它，
+#   否则只是给自己多一个会误伤的开关。
+PER_USER_DAILY_CALL_LIMIT = int(os.getenv("LEGAL_PER_USER_DAILY_CALLS", "0"))
+
 # ---- 云端模型目录（前端下拉 + /api/v1/models 的数据源）--------------------
 # ★ 本地模型**不写在这里**：它们的真相是 Ollama 的 `/api/tags`，
 #   写死了就会出现"下拉里有、实际没 pull"这种最容易被当成 bug 的不一致。
@@ -150,10 +168,21 @@ ALLOW_USER_KEY = os.getenv("LEGAL_ALLOW_USER_KEY", "0") == "1"
 # 每项：
 #   id       本项目写法，前端与审计里用的就是它（`<provider>/<model>`）
 #   model    上游真实模型名，只有 provider 实现会读
-#   label    下拉里显示什么。**必须写明代价**（贵/慢/是否思考），
+#   label    下拉里显示什么。**只写不会变的事实**（要不要钱、是不是思考档、相对贵贱），
+#            **不要写秒数/正确率这类数字** —— 它们是模型和机器当下的状态，
+#            写死就会变成"门槛写死 14"那个坑的翻版。数字由 llm.catalog() 从
+#            out/bench 的评测结果里现读现算（见 _bench_metrics）。
 #            让用户在点之前知道自己在选什么 —— 见 §8.2③「用户知情才叫选择」
 #   thinking 是否走思考模式。关掉时显式发 disabled，见 §9.3①
-#   note     一句话说明，给前端做悬停提示
+#   note     **什么时候该选它** —— 这一行就是给用户做决定用的，写成
+#            "日常问题选它"/"拿不准时选它"这种**按需**的说法，而不是罗列参数。
+#            ❌ 不要写耗时/正确率这类数字：那是机器和模型当下的状态，
+#            写死就会变成「门槛写死 14」那个坑的翻版。耗时由
+#            llm.catalog() 从 out/bench 的实测结果里现读现算。
+#   tier     档次名（显示在模型名前面）。★ 用户是**按需选档次**，不是按型号选
+#            —— 一排 "flash / pro / flash-thinking / pro-thinking" 对使用者毫无意义，
+#            他要回答的只有两个问题："案情能不能出本机"、"要快还是要准"。
+#   tier_order 下拉里的排序。从小到大，让列表读起来像一级级往上的台阶。
 #
 # ⚠️ 不要写 `deepseek-chat` / `deepseek-reasoner`：官方当前只有 flash 与 v4-pro；
 #    旧名 `deepseek-v4-flash` 虽仍被接受，但模型**已退役**，请求会被 V4.1-Flash
@@ -162,30 +191,38 @@ CLOUD_MODELS: list[dict] = [
     {
         "id": "deepseek/deepseek-flash",
         "model": "deepseek-flash",
-        "label": "云端 Flash（约 3 秒 · 按次计费）",
+        "tier": "快速 · 默认",
+        "tier_order": 20,
+        "label": "云端 Flash（按次计费）",
         "thinking": False,
-        "note": "默认云档：便宜、快，做结构化字段抽取足够",
-    },
-    {
-        "id": "deepseek/deepseek-flash-thinking",
-        "model": "deepseek-flash",
-        "label": "云端 Flash · 思考（慢数倍 · 更贵）",
-        "thinking": True,
-        "note": "疑难要件涵摄、刑事定性用；推理 token 同样计费",
+        "note": "日常问题选它：几秒出结果，抽事实与要件够用",
     },
     {
         "id": "deepseek/deepseek-v4-pro",
         "model": "deepseek-v4-pro",
-        "label": "云端 Pro（约 3 秒 · 单价约为 Flash 的 3~4 倍）",
+        "tier": "增强",
+        "tier_order": 30,
+        "label": "云端 Pro（单价约 3~4 倍）",
         "thinking": False,
-        "note": "更强，单价比 flash 高约 3~4 倍",
+        "note": "快速档拿不准、或结论明显不对时选它",
+    },
+    {
+        "id": "deepseek/deepseek-flash-thinking",
+        "model": "deepseek-flash",
+        "tier": "深度",
+        "tier_order": 40,
+        "label": "云端 Flash · 思考（更慢、更贵）",
+        "thinking": True,
+        "note": "要件判不准、或刑事定性时选它（思考部分同样计费）",
     },
     {
         "id": "deepseek/deepseek-v4-pro-thinking",
         "model": "deepseek-v4-pro",
+        "tier": "深度+",
+        "tier_order": 50,
         "label": "云端 Pro · 思考（最贵档）",
         "thinking": True,
-        "note": "只在关键案情上用；推理 token 同样计费",
+        "note": "只在最关键案情的定性上开",
     },
 ]
 

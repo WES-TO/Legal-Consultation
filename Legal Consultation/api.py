@@ -25,6 +25,7 @@ import re
 import statistics
 import time
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -243,6 +244,85 @@ def _per_request_seconds() -> float:
     return v
 
 
+# --------------------------------------------------------------------------
+# 熔断：每天最多花掉多少次**云端**调用
+# --------------------------------------------------------------------------
+# ★ 计数放在内存里，启动时从审计补齐。为什么不每次去数审计：
+#   审计是 append-only 且只增不减，每来一个请求读一遍全文件的代价会随时间涨上去。
+#
+# ⚠️ 已知的边界（写在这是为了别当成 bug）：内存计数在进程重启后靠审计重建，
+#   而审计**只在 save_report=True 时才写**。也就是说"大量 save_report=false 的调用
+#   + 重启"能绕过它。之所以接受：能重启这个服务的人本来就能改配置，
+#   而这道闸防的是**局域网里的别人**，他们既不能重启也不该有 shell。
+_QUOTA: dict[str, Any] = {"date": None, "used": 0}
+
+
+def _is_cloud(model: str | None) -> bool:
+    """只有云端模型才计费。判据是模型前缀 —— 与 `_queue_for()` 同一套判据，
+    两处必须一致，否则会出现"排队按本地算、计费按云端算"这种对不上的口径。"""
+    return bool(model) and model.startswith("deepseek/")
+
+
+def _count_cloud_today() -> int:
+    """审计里今天的云端调用条数。"""
+    today = datetime.now().date()
+    n = 0
+    for r in _audit_records():
+        if r.get("provider") != "deepseek":
+            continue
+        try:
+            if datetime.fromisoformat(r.get("ts") or "").date() == today:
+                n += 1
+        except ValueError:
+            continue
+    return n
+
+
+def _quota_state() -> dict:
+    """今天的额度。跨天归零；进程刚起时从审计补齐。
+
+    ★ 为什么必须从审计补齐：内存计数器一重启就归零，
+      而"重启一下就能再白嫖满额"正是熔断要防的事（重启比等一天容易多了）。
+    """
+    today = datetime.now().date()
+    if _QUOTA["date"] != today:
+        _QUOTA["used"] = _count_cloud_today() if _QUOTA["date"] is None else 0
+        _QUOTA["date"] = today
+    limit = config.DAILY_CLOUD_CALL_LIMIT
+    return {
+        "limit": limit,
+        "used": _QUOTA["used"],
+        "remaining": None if limit <= 0 else max(0, limit - _QUOTA["used"]),
+    }
+
+
+def _quota_block() -> dict | None:
+    """额度用完了就返回一个可读的拒绝体，否则 None。"""
+    q = _quota_state()
+    if q["remaining"] is None or q["remaining"] > 0:
+        return None
+    return {
+        "error": "QUOTA_EXCEEDED",
+        "message": (
+            f"今天的云端额度已用完（{q['limit']} 次/天）。"
+            "这是为了防止账单失控设的闸，不是故障。"
+        ),
+        "detail": {
+            "limit": q["limit"],
+            "used": q["used"],
+            "hint": "改用本地模型不占额度（本机推理不花钱）；"
+                    "或把 LEGAL_DAILY_CLOUD_CALLS 调大后重启分析服务。",
+        },
+    }
+
+
+def _quota_charge() -> None:
+    """记一次。★ **在发出去之前记，不是发成功之后记** ——
+    熔断宁严勿宽：少算一次就是账单上的一个洞，多算一次只是让人早一天碰到闸。"""
+    _quota_state()
+    _QUOTA["used"] += 1
+
+
 def _queued_payload(ahead: int) -> dict[str, Any]:
     """`queued` 事件 / 健康检查里的排队信息。
 
@@ -384,6 +464,9 @@ def health():
         # 云侧状态。**只报配置，不探测网络** —— 没配 key 时联网也只会拿一个 401，
         # 而"没配 key"和"网络不通"对用户是两件事，混报会让人去查网络。
         "cloud": llm.cloud_status(),
+        # 额度状态给系统状态页看："今天还能问几次"是用户该知道的事 ——
+        # 撞上 429 才知道，体验上等于系统坏了。
+        "quota": _quota_state(),
     }
 
 
@@ -407,6 +490,7 @@ def list_models():
         # （见 _per_request_seconds 的说明：中位数，不是方案原文写的 EMA）
         "local_per_request_s": round(_per_request_seconds(), 1),
         "cloud": llm.cloud_status(),
+        "quota": _quota_state(),
     }
 
 
@@ -466,6 +550,13 @@ async def analyse_sync(req: AnalyseRequest):
             return JSONResponse(status_code=422,
                                 content=_not_covered(mode, r, top, thr))
 
+        # ★ 熔断必须在**过了检索门槛之后**查：门槛没过的问题压根不调模型、
+        #   一分钱不花，拿它去消耗额度等于把额度白白烧在拒答上。
+        if _is_cloud(req.model):
+            blocked = _quota_block()
+            if blocked:
+                return JSONResponse(status_code=429, content=blocked)
+            _quota_charge()
         try:
             res = await asyncio.to_thread(
                 A.analyse, req.query, r, model=req.model, mode=mode, seed=req.seed,
@@ -540,6 +631,16 @@ async def analyse_stream(req: AnalyseRequest):
                     return
 
                 # ---- 3) 调模型（阻塞几十秒，放线程池）----
+                # 熔断：位置与同步端点一致 —— 过了门槛才查，拒答不烧额度。
+                if _is_cloud(req.model):
+                    blocked = _quota_block()
+                    if blocked:
+                        # 走 error 事件而不是新造一种事件：前端已经有
+                        # errorCode 的展示位（"分析服务没启动"和"额度用完"
+                        # 属于同一类"这次没跑成"，处置不同但呈现方式一样）。
+                        yield sse("error", blocked)
+                        return
+                    _quota_charge()
                 yield sse("generating", {
                     "model": req.model or config.MODEL,
                     "num_predict": config.NUM_PREDICT,

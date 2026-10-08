@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import pathlib
 import sys
 import threading
@@ -57,6 +58,22 @@ class _Handler(BaseHTTPRequestHandler):
             "body": json.loads(raw.decode("utf-8")),
         })
         spec = STUB.queue.popleft() if STUB.queue else {"ok": _ok_body()}
+
+        if spec.get("hang"):
+            # ★ 复刻官方文档里那条：非流式请求在服务端排队期间**持续返回空行**。
+            #   没有 Content-Length（HTTP/1.0 下由"连接关闭"定界），
+            #   所以客户端会一直等 —— 而这正是 httpx 的 read timeout
+            #   被"每收到一块就重置"坑掉的那种情形。
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                    time.sleep(0.2)
+            except Exception:      # 客户端断开 → 写失败 → 收工
+                return
 
         if "code" in spec:
             body = json.dumps({"error": {"message": spec.get("message", "stub")}}).encode()
@@ -325,6 +342,36 @@ def test_no_key_falls_back() -> None:
         config.DEEPSEEK_API_KEY, llm._ollama_chat = real_key, real_chat
 
 
+def test_hanging_request_is_aborted() -> None:
+    r"""★ 挂住的连接必须被**墙钟**掐掉，不能只靠 httpx 的 timeout。
+
+    实测踩过：基准测试里一条请求整整挂了 20 分钟。原因是官方文档写过、
+    而代码一开始没接线的那句 —— 服务端排队期间**持续返回空行**，
+    而 httpx 的 read timeout 每收到一块数据就重新计时，于是那个"180 秒"
+    永远不会触发，请求一路挂到服务端的 10 分钟上限（再乘 3 次重试）。
+    """
+    STUB.queue.clear()
+    STUB.seen.clear()
+    STUB.queue.append({"hang": True})
+
+    real_chat, real_to = llm._ollama_chat, config.DEEPSEEK_TIMEOUT
+    llm._ollama_chat = lambda *a, **k: (_ for _ in ()).throw(llm.LLMError("桩：本地不可用"))
+    config.DEEPSEEK_TIMEOUT = 2.0
+    t0 = time.perf_counter()
+    try:
+        call()
+        ck("挂住的连接要报错", False, "居然正常返回了")
+    except llm.LLMError as e:
+        dt = time.perf_counter() - t0
+        ck("★ 2 秒的总时限真的生效了（不是一直挂着）", dt < 8, f"实际 {dt:.1f}s")
+        ck("报错说清是「总时限到了」，不是「网络不通」",
+           "总时限" in str(e), str(e)[:80])
+        ck("只发了一次（超时**不重试**，直接回落）", len(STUB.seen) == 1,
+           f"发了 {len(STUB.seen)} 次")
+    finally:
+        llm._ollama_chat, config.DEEPSEEK_TIMEOUT = real_chat, real_to
+
+
 def test_report_header_marks_degradation() -> None:
     """★ 降级必须写进**报告本身**，不能只在日志里。"""
     from mvp import render
@@ -337,6 +384,31 @@ def test_report_header_marks_degradation() -> None:
     ck("提醒按实际模型的能力理解", "不要按你选的那一档理解" in h)
     ck("没降级时**不出现**这段话",
        "已降级" not in render._header({"model": "x", "elapsed_s": 1.0}))
+
+
+def test_thinking_marker_in_header() -> None:
+    """★ 思考档必须在报告里标出来。
+
+    两个档的**上游模型名是一样的**（都叫 deepseek-v4-pro），
+    而实测差了 4 倍以上：同一句话非思考 8.9s、思考 38.4s（烧了 2407
+    个推理 token）。不标的话，读报告的人看到一个慢得离谱的耗时，
+    **根本无从得知原因** —— 而推理 token 同样计费。
+
+    条例来自机主真实遇到的一次：他选了 pro-thinking 问了一句话，
+    等了 38.4 秒，而报告上只写着 "deepseek-v4-pro"。
+    """
+    from mvp import render
+    think = render._header({"model": "deepseek-v4-pro", "provider": "deepseek",
+                            "elapsed_s": 38.4, "thinking": True})
+    plain = render._header({"model": "deepseek-v4-pro", "provider": "deepseek",
+                            "elapsed_s": 8.9, "thinking": False})
+    ck("★ 思考档在报告头里有标记", "思考档" in think)
+    ck("非思考档没有这个标记", "思考档" not in plain)
+    ck("两个档的模型名确实一样（所以必须靠这个标记区分）",
+       "deepseek-v4-pro" in think and "deepseek-v4-pro" in plain)
+    # 本地路径不应该出现这个标记（它根本没有思考档）。
+    local = render._header({"model": "qwen2.5:7b-instruct", "elapsed_s": 47.0})
+    ck("本地报告不出现思考档标记", "思考档" not in local)
 
 
 def test_unknown_provider() -> None:
@@ -369,7 +441,9 @@ def main() -> int:
         test_auth_error_hides_key()
         test_fallback_to_local()
         test_no_key_falls_back()
+        test_hanging_request_is_aborted()
         test_report_header_marks_degradation()
+        test_thinking_marker_in_header()
         test_unknown_provider()
     finally:
         config.DEEPSEEK_BASE_URL = real_base

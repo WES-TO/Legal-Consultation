@@ -24,6 +24,14 @@ def _header(meta: dict) -> str:
         f"\n> 生成时间：{ts}　|　模型：`{meta.get('model', '—')}`　|　"
         f"耗时：{meta.get('elapsed_s', '—')}s"
     )
+    # ★ 思考档必须标出来。
+    #   两个档的**上游模型名是一样的**（都叫 deepseek-v4-pro），
+    #   而实测差了 4 倍以上（同一句话：非思考 8.9s / 思考 38.4s，
+    #   思考那次烧了 2407 个推理 token）。不标的话，读报告的人
+    #   看到一个慢得离谱的耗时，**根本无从得知原因**；
+    #   而推理 token 同样计费，费用差也在这一行里。
+    if meta.get("thinking"):
+        header += "　|　🧠 思考档"
     if meta.get("tok_per_s"):
         header += f"　|　{meta['tok_per_s']} tok/s"
     if meta.get("cached"):

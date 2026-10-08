@@ -136,7 +136,10 @@ def main(argv: list[str] | None = None) -> None:
         print("没有匹配的题目，不写汇总（避免覆盖已有基线）。")
         return
 
-    tag = args.model.replace(":", "-").replace(".", "")
+    # ⚠️ `/` 必须一起替换掉：云端模型 id 是 `deepseek/deepseek-flash` 这种带前缀的写法，
+    #    留着 `/` 会让报告路径变成 `out/bench/deepseek/xxx.md` —— 那个目录不存在，
+    #    于是**第一条就崩**（而且崩在写文件那一步，except 接不到，整批直接中断）。
+    tag = args.model.replace(":", "-").replace(".", "").replace("/", "-")
     if args.file:  # 外部题集单独命名，别和内置 30 条的基线混在一起
         tag = f"{tag}__{Path(args.file).stem}"
     # 部分跑批再带一截区间：否则单跑一条就会把全量基线覆盖成 1 条
