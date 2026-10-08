@@ -281,7 +281,16 @@ def fingerprint(query: str, model: str, norms_version: str = "") -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def save(result: Result, query: str, *, stem: str | None = None, mode=None) -> Path:
+def save(result: Result, query: str, *, stem: str | None = None, mode=None,
+         user: str | None = None) -> Path:
+    """落盘报告正文 + 追加一条审计记录。
+
+    ★ `user` 是**报告归属**，由网关从口令解出来、经 api.py 传进来（另见
+      `api.py` 的 `AnalyseRequest.user`）。**只有真有值时才写进审计** ——
+      "没有 user 字段"与"user 为空串"必须区分得开：前者是 CLI / 脚本产出的、
+      或改造之前的旧记录，网关按"无归属"处理；后者会变成一个谁都对不上的名字。
+      这也是 `mvp/cli.py` 一行都不用改的原因。
+    """
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     p = config.OUT / f"{stem or ts}.md"
     p.write_text(result.markdown, encoding="utf-8")
@@ -306,6 +315,10 @@ def save(result: Result, query: str, *, stem: str | None = None, mode=None) -> P
         "retried": result.meta.get("retried", False),
         "report": p.name,
     }
+    # 归属：**只在有值时写**（见 docstring）。别写成 rec["user"] = user ——
+    # 那会让每条 CLI 报告都带一个 null，网关的"无归属"判定就得跟着改。
+    if user:
+        rec["user"] = user
     # 刑事特有：记下初步罪名，便于事后抽查定性是否离谱
     if result.analysis.get("charge"):
         rec["charge"] = result.analysis["charge"]

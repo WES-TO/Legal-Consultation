@@ -47,9 +47,16 @@ const MARK: Record<Stage['state'], { shape: MarkShape; tone: MarkTone }> = {
       <span class="label" :class="{ dim: s.state === 'pending' }">{{ s.label }}</span>
       <span v-if="s.detail" class="detail">{{ s.detail }}</span>
 
-      <!-- 模型那一格要跑几十秒，必须给个跳动的秒数，否则用户以为卡死了 -->
+      <!--
+        要跑几十秒的两格（排队、模型）都必须给个**跳动**的秒数，否则用户以为卡死了。
+
+        ★ 排队格尤其重要，甚至比模型格更重要：模型那一格有个明确的"在分析"语义，
+          而排队期间画面**完全是静止的** —— 没有秒数在跳，"前面还有 2 人"这句话
+          看上去和一句静态说明没区别，用户会去点第二次。
+          这一条是 S1.3 的整个目的：把"以为卡死"变成"看得见在动"。
+      -->
       <span
-        v-if="s.key === 'generating' && s.state === 'active' && running"
+        v-if="(s.key === 'generating' || s.key === 'queued') && s.state === 'active' && running"
         class="timer num"
       >
         {{ elapsed }}s

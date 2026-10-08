@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import statistics
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -51,9 +52,166 @@ def _retrievers() -> dict[str, Retriever]:
     return _RETRIEVERS
 
 
+# --------------------------------------------------------------------------
 # ★ 并发闸门：780M 核显 + OLLAMA_NUM_PARALLEL=1，同时只允许一个推理。
 #   这是全系统唯一的一处排队（Java 侧不再排），否则用户会收到两次 queued。
-_GPU = asyncio.Semaphore(1)
+# --------------------------------------------------------------------------
+class _Ticket:
+    """一次排队的凭据。**必须放在 try/finally 里 done()。**
+
+    为什么要一个对象而不是直接 `async with semaphore`：
+        `async with` 在**进入时**阻塞，而我们要在"已经知道要等"和"真的开始等"
+        之间 yield 一个 `queued` 事件出去 —— 那中间恰好需要一个 await 点。
+        拆开之后，客户端在这个 await 点上断开（GeneratorExit）就成了必须处理的路径。
+
+    ⚠️ `done()` **只在真的占住过闸门时才 release**。排队中途断开却照样 release 的话，
+       信号量会凭空多出一个许可 —— 两个推理同时跑，780M 核显直接被打爆，
+       而且症状是"偶尔卡死"，极难查。
+    """
+
+    __slots__ = ("ahead", "_q", "_acquired", "_closed")
+
+    def __init__(self, q: "GpuQueue", ahead: int) -> None:
+        self.ahead = ahead
+        self._q = q
+        self._acquired = False
+        self._closed = False
+
+    async def wait(self) -> None:
+        """等轮到自己。**只有这一句正常返回才算占住了闸门。**
+
+        被取消时 asyncio 的 Semaphore 会把许可转交给下一个等待者
+        （Python 3.12+ 的 `acquire` 在 CancelledError 里显式 `_wake_up_next()`），
+        所以这里 `_acquired` 保持 False 是对的 —— 我们没拿到。
+        """
+        await self._q._sem.acquire()
+        self._acquired = True
+
+    def done(self) -> None:
+        """幂等。注销登记，占住过的话再交还闸门。"""
+        if self._closed:
+            return
+        self._closed = True
+        self._q._waiting -= 1
+        if self._acquired:
+            self._q._sem.release()
+
+
+class GpuQueue:
+    """同时只允许一个推理，但**"在等"这件事必须看得见**。
+
+    为什么不能只留一个 `asyncio.Semaphore(1)`：`acquire()` 一旦阻塞，SSE 生成器就停在
+    那一行，前端在整段排队期间**收不到任何事件** —— 这不是"没显示排队"，是
+    "没东西可显示"。用户看到的是"点了没反应"，四十几秒后又全部一起冒出来。
+    所以"进队列"和"等队列"被拆成了两步，中间留出一次 yield。
+
+    ⚠️ 全系统**只有这一处排队**。Java 网关侧刻意不排 —— 两边都排的话用户会收到
+    两次"排队中"，而且两个计数器各说各话。
+    """
+
+    def __init__(self) -> None:
+        self._sem = asyncio.Semaphore(1)
+        # 已登记、尚未 done() 的人 —— **含正在跑的那个**。
+        # 含进去是有意的：`ahead = _waiting` 于是在任何时刻都精确等于
+        # "排在我前面的人"，包括"前面那个正在跑"（见 enqueue 的注释）。
+        self._waiting = 0
+
+    @property
+    def running(self) -> bool:
+        return self._sem.locked()
+
+    @property
+    def waiting(self) -> int:
+        """正在等的人（**不含**正在跑的那个）。"""
+        return max(0, self._waiting - (1 if self._sem.locked() else 0))
+
+    def enqueue(self) -> _Ticket:
+        """登记排队，**同步、不阻塞**。返回的凭据里带着"前面还有几个人"。
+
+        `ahead` 必须在这一句里算完 —— 中间只要有一个 await，别的请求就能插进来，
+        于是两个人拿到同一个 ahead，ETA 也就跟着错。
+        """
+        ahead = self._waiting
+        self._waiting += 1
+        return _Ticket(self, ahead)
+
+
+_GPU = GpuQueue()
+
+
+# --------------------------------------------------------------------------
+# 排队 ETA：从审计的历史 elapsed_s 里估"一次推理要多久"
+# --------------------------------------------------------------------------
+# ★ 为什么不用固定值：46s 是 7b 在 780M 上的实测，换 3b、换云、换更长的文档就全不对了。
+#   而审计里每条都记了 elapsed_s（见 mvp/llm.py），机器自己会说现在到底多慢。
+#   实测那 64 条的中位数是 34.7s —— 比"记忆里的 46s"准得多，也比它稳。
+#
+# ⚠️ elapsed_s 量的是**模型调用本身**（mvp/llm.py:171），不含排队 —— 拿它估排队不会自相关。
+_ETA_TTL = 300.0                      # 秒。审计文件越长读起来越贵，缓存 5 分钟足够
+_ETA_WINDOW = 20                      # 取最近多少条做估计
+_ETA_FALLBACK = 45.0                  # 一条历史都没有时的兜底（本机 7b 的实测值）
+_ETA_CACHE: dict[str, float | None] = {"at": 0.0, "value": None}
+
+
+def _per_request_seconds() -> float:
+    """一次推理大概多少秒：**最近 20 条 elapsed_s 的中位数**。
+
+    ⚠️ 这里**用的是中位数，不是 EMA** —— 方案原文写的是 EMA，实测下来它在这个数据上
+       是错的。同一份真实审计（64 条）三种估法的结果：
+
+           中位数（全量）      34.7s     ← 方案原文引用的那个数
+           EMA α=0.1（全量）   69.2s
+           EMA α=0.3（全量）   90.8s     ← 方案原文的口径，显示给用户就是"约 181 秒"
+           中位数（最近 20 条） 47.1s     ← 现在用的这个
+
+       EMA 之所以飞掉：序列尾部有两三个 100~150s 的长文档样本（最大 149.7s），
+       而指数加权对尾部异常值没有任何抵抗力 —— 一个 150s 能把整条曲线拽上去半天。
+       在一个"只是给用户一个心理预期"的数字上，**抗异常值比跟得上趋势重要**：
+       说 47 秒而实际 35 秒，用户顶多觉得快；说 181 秒而实际 35 秒，
+       用户会直接关掉页面或者去点第二次。
+
+       取最近 20 条而不是全量：机器确实在变慢（全量中位 34.7s、最近 20 条中位 47.1s），
+       老数据不该一直拖着现在的估计。中位数同时保证了这两件事。
+
+    ⚠️ 量的是**模型调用本身**（mvp/llm.py:171），不含排队 —— 拿它估排队不会自相关。
+    """
+    cached = _ETA_CACHE["value"]
+    if cached is not None and time.time() - float(_ETA_CACHE["at"] or 0.0) < _ETA_TTL:
+        return cached
+
+    # _audit_records() 是倒序的（最新在前），取最近 N 条直接用
+    vals = [
+        float(r["elapsed_s"])
+        for r in _audit_records()[:_ETA_WINDOW]
+        if isinstance(r.get("elapsed_s"), (int, float)) and r["elapsed_s"] > 0
+    ]
+    if not vals:
+        # ★ **兜底值不进缓存**。缓存是给"算一次要用到整份审计"这件事准备的，
+        #   而一个凭空来的 45s 一旦被缓存，第一轮真实数据要在 TTL（5 分钟）之后
+        #   才进得来 —— 那恰好是用户第一次、也是唯一一次盯着这个数字看的时候。
+        return _ETA_FALLBACK
+
+    v = min(max(statistics.median(vals), 5.0), 300.0)
+
+    _ETA_CACHE["at"] = time.time()
+    _ETA_CACHE["value"] = v
+    return v
+
+
+def _queued_payload(ahead: int) -> dict[str, Any]:
+    """`queued` 事件 / 健康检查里的排队信息。
+
+    `eta_s` 算的是 **(ahead + 1) × 单次耗时** —— 多算的那个是**正在跑的这一次**。
+    不给这个数的话，前面只有一个人时 ETA 会显示成 0 秒，而实际上还要等整整一轮。
+    口径上它是**上界**（正在跑的那个可能已经跑了一半），说"约"是诚实的。
+    """
+    per = _per_request_seconds()
+    return {
+        "ahead": ahead,                                   # 排在我前面的人数
+        "waiting": _GPU.waiting,                          # 全系统正在等的人数（含自己）
+        "per_request_s": round(per, 1),
+        "eta_s": round((ahead + 1) * per),
+    }
 
 
 # --------------------------------------------------------------------------
@@ -65,6 +223,12 @@ class AnalyseRequest(BaseModel):
     model: str | None = Field(None, description="覆盖默认模型，如 qwen2.5:3b-instruct")
     seed: int | None = Field(None, description="采样种子（注意：带 JSON Schema 时无效，见 config.SEED）")
     save_report: bool = True
+    # ★ 报告归属人。**由网关解出口令后覆盖写入**（见 AnalyseController.withUser），
+    #   客户端自填的值一律会被盖掉，直接打 :8000 才可能塞进来 —— 而那个端口只监听
+    #   本机、没有鉴权，本来就不对外。
+    #   为 None（CLI、脚本、直连 Python）时审计里**不写 user 字段** ——
+    #   "没有归属"与"归属为空"是两件事，前者才是旧报告的形态。
+    user: str | None = Field(None, description="报告归属人（网关写入，客户端自填无效）")
 
 
 def _norm_dto(n, score: float | None = None) -> dict[str, Any]:
@@ -105,7 +269,8 @@ def _not_covered(mode, retriever, top: float, thr: float) -> dict:
 
 
 def _result_dto(res: A.Result, query: str, mode, decision,
-                scored: list, report_file: str | None) -> dict:
+                scored: list, report_file: str | None,
+                queued_s: float | None = None) -> dict:
     # ⚠️ Result 上没有"按 id 取条文"的方法，这里自己建索引。
     #   （原方案里写的是 res.retriever_get(i)，那个方法不存在）
     by_id = {n.id: n for n in res.hits}
@@ -137,6 +302,11 @@ def _result_dto(res: A.Result, query: str, mode, decision,
         },
         "markdown": res.markdown,
         "report_file": report_file,
+        # ★ 排队等了多久。**同步端点没有 SSE，这是它唯一的排队反馈渠道** ——
+        #   所以刻意不返 202/503 去表达"在排队"：那会破坏"状态码原样透传"的语义
+        #   （422 = 库未覆盖是设计如此，不能被排队这件事挤掉同一个通道）。
+        #   流式端点走 queued 事件，那里不填这个字段。
+        "queued_s": queued_s,
         "disclaimer": getattr(mode, "disclaimer", config.DISCLAIMER),
     }
 
@@ -157,6 +327,15 @@ def health():
                   for k, r in rets.items()},
         "model": config.MODEL,
         "num_predict": config.NUM_PREDICT,
+        # ★ 排队状态。系统状态页在"点了没反应"时要能回答"是我没点成功，还是前面有人" ——
+        #   这一项就是那个答案。`eta_s` 是**下一位**的预计等待，不是当前排队的每个人的。
+        "queue": {
+            "running": _GPU.running,
+            "waiting": _GPU.waiting,
+            "per_request_s": round(_per_request_seconds(), 1),
+            "eta_s": round((_GPU.waiting + (1 if _GPU.running else 0))
+                           * _per_request_seconds()),
+        },
     }
 
 
@@ -191,8 +370,16 @@ def search(req: AnalyseRequest):
 
 @app.post("/api/v1/analyse")
 async def analyse_sync(req: AnalyseRequest):
-    """同步版，给脚本 / curl 用。前端请用 SSE 版。"""
-    async with _GPU:
+    """同步版，给脚本 / curl 用。前端请用 SSE 版。
+
+    ★ 排队反馈只能靠结果里的 `queued_s`（没有 SSE 可推），见 `_result_dto`。
+    """
+    ticket = _GPU.enqueue()
+    t0 = time.perf_counter()
+    try:
+        await ticket.wait()
+        queued_s = round(time.perf_counter() - t0, 1)
+
         mode, decision = _pick_mode(req.query, req.mode)
         r = _retrievers()[mode.key]
         scored = r.search_scored(req.query)
@@ -202,6 +389,9 @@ async def analyse_sync(req: AnalyseRequest):
         if top < thr:
             # ★ 用 JSONResponse 直接返回顶层 payload，不要用 HTTPException ——
             #   它会把内容包成 {"detail": {...}}，上层就得解一层嵌套，契约不对称。
+            #   ⚠️ 这条路径连模型都没调，却仍然排了队：门槛判定与检索都在闸门里面。
+            #      没把检索挪到闸门外面是有意的（见 GpuQueue 的说明），
+            #      但"被拒的问题也要排队"这件事本身记在这里，别以后当成 bug 查。
             return JSONResponse(status_code=422,
                                 content=_not_covered(mode, r, top, thr))
 
@@ -214,9 +404,12 @@ async def analyse_sync(req: AnalyseRequest):
 
         path = None
         if req.save_report:
-            path = await asyncio.to_thread(A.save, res, req.query, mode=mode)
+            path = await asyncio.to_thread(A.save, res, req.query, mode=mode,
+                                           user=req.user)
         return _result_dto(res, req.query, mode, decision, scored,
-                           Path(path).name if path else None)
+                           Path(path).name if path else None, queued_s=queued_s)
+    finally:
+        ticket.done()
 
 
 @app.post("/api/v1/analyse/stream")
@@ -230,7 +423,17 @@ async def analyse_stream(req: AnalyseRequest):
         def sse(event: str, data: dict) -> str:
             return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
-        async with _GPU:
+        # ★ 排队登记必须在 `await` 之前做（enqueue 是同步的），而 `queued` 事件必须
+        #   在 `ticket.wait()` **之前**发出去 —— wait() 一旦阻塞，这个生成器就停在那
+        #   一行，前端在整段排队期间收不到**任何**事件。那不是"没显示排队"，是
+        #   "没东西可显示"，用户看到的是"点了没反应"。
+        ticket = _GPU.enqueue()
+        try:
+            # 只在前 面真的有人时才发。没有等待却闪一格"排队中"，
+            # 反而让人以为系统在忙 —— 排队提示的信噪比全靠这一点。
+            if ticket.ahead:
+                yield sse("queued", _queued_payload(ticket.ahead))
+            await ticket.wait()
             try:
                 # ---- 1) 判定模式 ----
                 mode, decision = _pick_mode(req.query, req.mode)
@@ -282,7 +485,8 @@ async def analyse_stream(req: AnalyseRequest):
                 yield sse("verifying", {})
                 path = None
                 if req.save_report:
-                    path = await asyncio.to_thread(A.save, res, req.query, mode=mode)
+                    path = await asyncio.to_thread(A.save, res, req.query, mode=mode,
+                                                   user=req.user)
 
                 # ---- 5) 完成 ----
                 yield sse("done", _result_dto(res, req.query, mode, decision,
@@ -292,6 +496,11 @@ async def analyse_stream(req: AnalyseRequest):
                 yield sse("error", {"error": "LLM_ERROR", "message": str(e)})
             except Exception as e:                      # noqa: BLE001
                 yield sse("error", {"error": "INTERNAL", "message": str(e)})
+        finally:
+            # ★ 幂等，而且**排队被取消时也必须走到**：客户端在排队期间关掉页面，
+            #   生成器会被 close()，走到这里把登记撤掉 —— 否则队列里永远留着一个
+            #   不存在的人，后面每个人看到的"前面还有 N 人"都会虚高一个。
+            ticket.done()
 
     return StreamingResponse(
         gen(),

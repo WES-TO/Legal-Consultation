@@ -126,6 +126,12 @@ export interface AnalyseResult {
   rules: RuleResult
   markdown: string
   report_file: string | null
+  /**
+   * 排队等了多久（秒）。**只有同步端点 `/api/v1/analyse` 会填** ——
+   * 流式端点有 `queued` 事件，不需要在结果里再报一次。
+   * 前端走的是流式，所以这里通常读不到值。
+   */
+  queued_s?: number | null
   disclaimer: string
 }
 
@@ -169,6 +175,19 @@ export interface NotCoveredPayload {
 export interface ApiErrorPayload {
   error: string
   message: string
+}
+
+/**
+ * `GET /api/v1/auth/whoami`。
+ *
+ * ⚠️ 闸门关着（`legal.auth.enabled: false`）时返回的是
+ * `{user: "", authenticated: false}` —— 这是**"不需要登录"**，不是"口令错了"。
+ * 前端据此决定要不要弹解锁框：口令错只会是 401，不会是 200。
+ */
+export interface WhoAmI {
+  /** 空串 = 闸门关着 */
+  user: string
+  authenticated: boolean
 }
 
 // --------------------------------------------------------------------------
@@ -219,7 +238,23 @@ export interface TopHit {
   score: number
 }
 
+/**
+ * 排队提示。**只在真的要等的时候才会来** —— 不用排队时后端一个事件都不发，
+ * 前端那一格由 `markBefore()` 顺带标成完成（所以这里没有"ahead: 0"的情形）。
+ */
+export interface QueuedPayload {
+  /** 排在自己前面的人数（不含正在跑的那个） */
+  ahead: number
+  /** 全系统正在等的人数（含自己） */
+  waiting: number
+  /** 单次推理的估计耗时，来自审计里 elapsed_s 的 EMA */
+  per_request_s: number
+  /** 预计等待秒数，= (ahead + 1) × per_request_s —— 多算的是**正在跑的那一次** */
+  eta_s: number
+}
+
 export type StageEvent =
+  | { event: 'queued'; data: QueuedPayload }
   | { event: 'mode'; data: { mode: ModeKey; label: string; reason: string } }
   | {
       event: 'retrieved'

@@ -1,11 +1,13 @@
 package com.legal.gateway.web;
 
 import tools.jackson.databind.ObjectMapper;
+import com.legal.gateway.auth.AuthProperties;
 import com.legal.gateway.config.LegalProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -36,7 +38,10 @@ class ReportPathTest {
             OUT.resolveSibling("logs/audit.jsonl").toString(),
             OUT.resolveSibling("data/norms").toString(),
             true);
-        return new ReportController(props, new ObjectMapper());
+        // 归属口径与这里的路径校验无关 —— 只求构造得出来（该规则自己的回归网
+        // 在 ReportOwnershipTest）。闸门关着是最"不怎么筛"的一档。
+        AuthProperties auth = new AuthProperties(false, true, Map.of());
+        return new ReportController(props, auth, new ObjectMapper());
     }
 
     @Test

@@ -20,6 +20,7 @@ const err = ref<string | null>(null)
 
 const analysis = computed(() => h.value?.analysis ?? null)
 const ollama = computed(() => analysis.value?.ollama ?? null)
+const queue = computed(() => analysis.value?.queue ?? null)
 const norms = computed(() =>
   Object.entries(analysis.value?.norms ?? {}).map(([k, v]) => ({ k, ...v })),
 )
@@ -50,7 +51,7 @@ onMounted(load)
         <template #title>连不上分析服务：{{ err }}</template>
         <p class="hint">
           请确认已启动：<code>cd "B:\demo\Legal Consultation"</code> 然后
-          <code>.\.venv\Scripts\python.exe -m uvicorn api:app --port 8000</code>
+          <code>.\\.venv\\Scripts\\python.exe -m uvicorn api:app --port 8000</code>
         </p>
       </el-alert>
 
@@ -92,6 +93,26 @@ onMounted(load)
           <el-descriptions-item label="单次生成上限">
             <span class="num">{{ analysis.num_predict ?? '—' }}</span> token
           </el-descriptions-item>
+          <!-- ★ 队列两格：**不用告警色**。串行是核显的物理限制，不是异常 ——
+               给正常态上颜色，等真出问题时颜色就不起作用了。 -->
+          <el-descriptions-item label="推理队列">
+            <el-tag size="small" effect="plain">{{ queue?.running ? '占用中' : '空闲' }}</el-tag>
+            <span v-if="queue?.waiting" class="hint">
+              正在等 <b class="num">{{ queue.waiting }}</b> 人
+            </span>
+          </el-descriptions-item>
+          <el-descriptions-item label="单次推理约">
+            <span class="num">{{ queue?.per_request_s ?? '—' }}</span> 秒
+            <span class="hint">历史实测的加权平均</span>
+          </el-descriptions-item>
+        </el-descriptions>
+
+        <p class="hint">
+          这台机器**一次只能跑一个推理**（核显 + 单实例），所以同时提交会排队。
+          排队的人会在咨询页看到"前面还有几人、大约多少秒"，不必反复点击 ——
+          重复提交只会让你自己排到更后面。
+        </p>
+
         <h4>法条库</h4>
         <el-table :data="norms" size="small" border>
           <el-table-column prop="k" label="模式" width="120" />

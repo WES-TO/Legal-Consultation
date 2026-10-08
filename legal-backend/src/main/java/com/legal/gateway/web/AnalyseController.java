@@ -1,6 +1,9 @@
 package com.legal.gateway.web;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+import com.legal.gateway.auth.PassphraseAuthFilter;
 import com.legal.gateway.proxy.AnalysisProxy;
 import com.legal.gateway.proxy.ProxyErrorWriter;
 import org.slf4j.Logger;
@@ -12,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
@@ -23,6 +27,9 @@ import java.nio.charset.StandardCharsets;
  *
  * <p>用 {@code JsonNode} 而不是 DTO：请求体的契约由 Python 侧的 pydantic 定义，
  * 网关再定义一遍就是第三处需要同步的地方。转发层不该有业务类型。
+ *
+ * <p>⚠️ <b>唯一的例外是 {@code user}</b>（见 {@link #withUser}）：它是<b>归属</b>，
+ * 不是业务字段。网关必须解出口令身份并<b>覆盖</b>写进去，否则报告隔离就形同虚设。
  */
 @RestController
 @RequestMapping("/api/v1")
@@ -32,10 +39,13 @@ public class AnalyseController {
 
     private final AnalysisProxy proxy;
     private final ProxyErrorWriter errorWriter;
+    private final ObjectMapper mapper;
 
-    public AnalyseController(AnalysisProxy proxy, ProxyErrorWriter errorWriter) {
+    public AnalyseController(AnalysisProxy proxy, ProxyErrorWriter errorWriter,
+                             ObjectMapper mapper) {
         this.proxy = proxy;
         this.errorWriter = errorWriter;
+        this.mapper = mapper;
     }
 
     /**
@@ -60,7 +70,8 @@ public class AnalyseController {
      * <p>⚠️ 仍然**不用 {@code SseEmitter}**：它要解析再重新成帧，会吃掉 SSE 的空行分帧。
      */
     @PostMapping(value = "/analyse/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public void stream(@RequestBody JsonNode body, HttpServletResponse response)
+    public void stream(@RequestBody JsonNode body, HttpServletRequest request,
+                       HttpServletResponse response)
             throws IOException {
 
         response.setStatus(HttpServletResponse.SC_OK);
@@ -72,7 +83,7 @@ public class AnalyseController {
 
         OutputStream out = response.getOutputStream();
         try {
-            proxy.proxyStream(body, out);
+            proxy.proxyStream(withUser(body, request), out);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             log.warn("SSE 转发被中断");
@@ -87,13 +98,49 @@ public class AnalyseController {
 
     /** 同步版（给脚本用）。状态码原样透传 —— 422 NOT_COVERED 不能被吞成 500 */
     @PostMapping("/analyse")
-    public ResponseEntity<byte[]> analyse(@RequestBody JsonNode body) throws Exception {
-        return proxy.proxySync(body, "/api/v1/analyse");
+    public ResponseEntity<byte[]> analyse(@RequestBody JsonNode body,
+                                          HttpServletRequest request) throws Exception {
+        return proxy.proxySync(withUser(body, request), "/api/v1/analyse");
     }
 
-    /** 法条库探针。不调模型、秒回 */
+    /** 法条库探针。不调模型、秒回 —— <b>不落报告，因此不需要归属</b> */
     @PostMapping("/search")
     public ResponseEntity<byte[]> search(@RequestBody JsonNode body) throws Exception {
         return proxy.proxySync(body, "/api/v1/search");
+    }
+
+    /**
+     * ★ 把网关解出的身份<b>覆盖</b>写进转发体 —— <b>这是报告归属的唯一来源</b>。
+     *
+     * <p>为什么是覆盖而不是"缺了才补"：请求体是客户端给的，客户端能往里面写任何
+     * {@code user}。只要允许"缺了才补"，任何人都能自称别人、把报告挂到别人名下
+     * （或反过来把自己的报告藏进别人的列表）。所以顺序永远是
+     * 「先删掉客户端写的 → 再写入 attribute 里解出来的」。
+     *
+     * <p>闸门关着（{@code legal.auth.enabled: false}）时 attribute 为空，此时
+     * <b>只删不写</b>：审计里于是没有 {@code user} 字段，报告回到改造前的
+     * "全量可见"形态 —— 与 {@code application.yml} 里那句"改 false 就回到改造前"
+     * 是同一件事，不能出现"闸门关了，客户端却能自己盖归属"的中间态。
+     *
+     * <p>⚠️ 不要改成"仅在有 {@code legal.auth} 时才对 {@code /analyse} 生效"：
+     * {@code /search} 不落盘、不需要归属，{@code /analyse} 与 {@code /analyse/stream}
+     * 两条路径都必须走这里，漏掉任何一条就会出现"SSE 产出的报告没有归属、
+     * 同步端点产出的有"这种半拉子状态。
+     *
+     * <p>包级可见（而不是 private）只为让 {@code AnalyseControllerTest} 能直接打
+     * "覆盖语义"这一条 —— 它是报告隔离里唯一一处防伪的代码，必须写死。
+     */
+    ObjectNode withUser(JsonNode body, HttpServletRequest request) {
+        ObjectNode node = body != null && body.isObject()
+            ? (ObjectNode) body
+            // 正常不会发生（pydantic 会拒），但不能因此把请求体换成 null 发下去 ——
+            // 让 Python 用它自己的 422 去说"请求体不是对象"，网关不替它下判断。
+            : mapper.createObjectNode();
+        node.remove("user");
+        String user = PassphraseAuthFilter.currentUser(request);
+        if (user != null) {
+            node.put("user", user);
+        }
+        return node;
     }
 }

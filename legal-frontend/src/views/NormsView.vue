@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { listNorms, type NormListResult } from '@/api/client'
+import { unlockSeq } from '@/api/auth'
 
 import NormCard from '@/components/NormCard.vue'
 
@@ -65,6 +66,8 @@ watch(page, load)
 
 onMounted(load)
 
+/** 刚解锁成功 → 重取一次（这一页在未解锁时会被 401 清成空表，见 HistoryView 的同名说明） */
+watch(unlockSeq, load)
 </script>
 
 <template>

@@ -1,3 +1,4 @@
+import { authHeaders, onUnauthorized } from './auth'
 import type {
   AnalyseResult,
   ApiErrorPayload,
@@ -6,6 +7,7 @@ import type {
   ProbeResult,
   ReportDetail,
   ReportListResult,
+  WhoAmI,
 } from './types'
 
 /** 后端返回的 422 是「库未覆盖」—— 那是设计如此，不是故障 */
@@ -49,6 +51,16 @@ export interface HealthResult {
     norms?: Record<string, { count: number; threshold: number }>
     model?: string
     num_predict?: number
+    /**
+     * 推理队列的状态。**只在一台机器上串行推理**（780M 核显 + `OLLAMA_NUM_PARALLEL=1`），
+     * 这一项回答的是"点了没反应到底是没点成功，还是前面有人"。
+     */
+    queue?: {
+      running: boolean
+      waiting: number
+      per_request_s: number
+      eta_s: number
+    }
     /** 以下仅在 Python 不可用时存在 */
     error?: string
     host?: string
@@ -56,10 +68,29 @@ export interface HealthResult {
   }
 }
 
+/**
+ * 非 2xx 的统一出口。**401 走这里也走不掉** —— 见 `onUnauthorized()`：
+ * 那一步负责清口令 + 弹解锁框，抛出去的 message 只是给页面显示用。
+ */
+async function fail(res: Response): Promise<never> {
+  if (res.status === 401) {
+    onUnauthorized()
+  }
+  let msg = `HTTP ${res.status}`
+  try {
+    msg = ((await res.json()) as ApiErrorPayload).message ?? msg
+  } catch {
+    /* 响应体不是 JSON，就用状态码 */
+  }
+  throw new Error(msg)
+}
+
 async function post<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    // ★ 口令头在这里加，**不要**让每个调用方自己记得 —— 全前端只有 post/get
+    //   和 sse.ts 的流式请求这三处 fetch，口令只有加在这三处才不会有漏网的。
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   })
 
@@ -67,31 +98,26 @@ async function post<T>(path: string, body: unknown): Promise<T> {
     const p = (await res.json()) as NotCoveredPayload
     throw new NotCoveredError(p)
   }
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`
-    try {
-      msg = ((await res.json()) as ApiErrorPayload).message ?? msg
-    } catch {
-      /* 响应体不是 JSON，就用状态码 */
-    }
-    throw new Error(msg)
-  }
+  if (!res.ok) return fail(res)
   return (await res.json()) as T
 }
 
 /** GET 版：错误处理和 post 保持一致 —— 非 2xx 一律把后端的 {message} 抛出来 */
 async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path)
-  if (!res.ok) {
-    let msg = `HTTP ${res.status}`
-    try {
-      msg = ((await res.json()) as ApiErrorPayload).message ?? msg
-    } catch {
-      /* 响应体不是 JSON，就用状态码 */
-    }
-    throw new Error(msg)
-  }
+  const res = await fetch(path, { headers: authHeaders() })
+  if (!res.ok) return fail(res)
   return (await res.json()) as T
+}
+
+/**
+ * 当前身份。**它本身就是一个"这个口令对不对"的探针**（网关侧刻意没把它加进白名单）。
+ *
+ * 三处用途：启动时判断要不要弹解锁框、录入后立刻验证口令、界面上显示"当前是谁"。
+ * 闸门关着时返回 `{user: "", authenticated: false}` —— 前端据此知道
+ * **不需要登录**，而不是"口令错了"。
+ */
+export function whoami(): Promise<WhoAmI> {
+  return get<WhoAmI>('/api/v1/auth/whoami')
 }
 
 export function getHealth(): Promise<HealthResult> {

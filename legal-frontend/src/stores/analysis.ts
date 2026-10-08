@@ -18,6 +18,14 @@ export interface Stage {
 
 function freshStages(): Stage[] {
   return [
+    // ★ 排队格放**最前面**。放后面的话时间线会出现"模型分析已完成 → 排队等待中"
+    //   这种倒着的顺序。而它排在最前面之所以不用改任何推进逻辑，是因为
+    //   markBefore() 会把目标格之前的全部标成完成 —— 没有排队时这一格
+    //   自然被 `markBefore('retrieved')` 顺手带过，一次都不会显示成 pending。
+    //
+    //   ⚠️ 排队格必须有，不能"没排队就不占位置"：等待期间它是唯一在动的东西，
+    //      正是它把"点了没反应"变成"前面还有 N 人，约 X 秒"。
+    { key: 'queued', label: '排队等待', state: 'pending' },
     { key: 'mode', label: '识别问题类型', state: 'pending' },
     { key: 'retrieved', label: '检索法条库', state: 'pending' },
     { key: 'generating', label: '模型分析', state: 'pending' },
@@ -95,7 +103,22 @@ export const useAnalysisStore = defineStore('analysis', () => {
         { query: q, mode: mode.value, model: model.value || null },
         (e: StageEvent) => {
           switch (e.event) {
+            case 'queued':
+              // 排队格是**唯一**在等待期间会动的格子，所以它必须显示具体数字：
+              // 「前面 3 人 · 约 120 秒」比「排队中」有用的多 —— 后者和卡死长得一样。
+              setStage(
+                'queued',
+                'active',
+                `前面 ${e.data.ahead} 人 · 约 ${e.data.eta_s} 秒` +
+                  `（单次约 ${e.data.per_request_s}s）`,
+              )
+              break
             case 'mode':
+              // 轮到了 —— 把排队格收掉。**不能省**：没有排队时后端不发 queued 事件，
+              // 这一格还是 pending，markBefore('retrieved') 才会带过它，
+              // 而 mode 与 retrieved 之间隔着一次检索；显式收掉它，
+              // 时间线上就不会出现"识别问题类型 ✓ 但排队等待还在转"的错位。
+              markBefore('mode')
               setStage('mode', 'done', e.data.reason)
               break
             case 'retrieved':

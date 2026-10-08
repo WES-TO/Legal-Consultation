@@ -9,12 +9,13 @@
  *
  * 所以这个页面**不加删除/编辑**：审计是 append-only 的，前端不该有写入口。
  */
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import Mark from '@/components/Mark.vue'
 import { listReports } from '@/api/client'
+import { unlockSeq } from '@/api/auth'
 import type { ReportSummary } from '@/api/types'
 
 const router = useRouter()
@@ -68,6 +69,17 @@ function onPage(p: number) {
 
 onMounted(load)
 
+/**
+ * 刚解锁成功 → 重取一次。
+ *
+ * 触发场景很具体：口令过期时进这一页会 401，列表被清成空的（上面的 catch），
+ * 用户解锁之后如果没有这一步，看到的就是一个**没有任何解释的空列表** ——
+ * 而"报告列表是空的"在这个系统里是会被当成"数据丢了"的。
+ *
+ * ⚠️ 这里不重载整页（App.vue 里刻意没这么做）：ConsultView 的案由在内存里，
+ *   刷新就没了。所以由各页面自己订阅这个信号。
+ */
+watch(unlockSeq, load)
 
 function open(row: ReportSummary) {
   router.push(`/report/${row.name}`)

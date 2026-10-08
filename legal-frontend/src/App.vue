@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+
+import { whoami } from '@/api/client'
+import * as auth from '@/api/auth'
 
 const route = useRoute()
 
@@ -20,6 +23,87 @@ const navs = [
 const active = computed(() => route.path)
 function isActive(path: string) {
   return active.value === path || active.value.startsWith(`${path}/`)
+}
+
+// ─────────────── 访问口令 ───────────────
+//
+// ★ 解锁 UI 做成**这里的全局对话框，不加路由守卫**。
+//   守卫的思路是"拦在路由上"，但它拦不住最要紧的那一条：
+//   用户本来就停在 /consult，直接点"开始分析" —— 没有路由切换，守卫不会触发。
+//   而"哪个请求会先撞上 401"是无法预知的（历史页挂在 onMounted 上、探针页要手点）。
+//   所以口令这层唯一的可靠落点是**请求本身**：三处 fetch 都会带口令头，
+//   401 一律走 auth.onUnauthorized()，它负责弹这个框。
+
+const draft = ref('')
+const busy = ref(false)
+const unlockError = ref('')
+
+/**
+ * el-dialog 的 v-model 不能直接绑 `auth.unlockVisible`：编译出来是给一个
+ * **模块命名空间**上的属性赋值，而 ES 模块的命名空间是只读的。
+ * 包一层可写的 computed —— 读写的仍是 auth 里那一份，不存在第二份真相。
+ */
+const unlockOpen = computed({
+  get: () => auth.unlockVisible.value,
+  set: (v: boolean) => {
+    auth.unlockVisible.value = v
+  },
+})
+/** 闸门是否开着（null = 还没探到）。用 computed 是为了让模板里读到的是值不是 ref */
+const gateOn = computed(() => auth.gateOn.value)
+const me = computed(() => auth.currentUser.value)
+
+/**
+ * 启动探测。三种结果分开处置，**不能合并**：
+ *   · 200 authenticated —— 口令有效，记下身份；
+ *   · 200 未认证 —— 闸门关着，什么都不做（不要弹框！）；
+ *   · 401 / 网络错误 —— 前者已经在 onUnauthorized 里弹了解锁框，
+ *     后者（后端没起来）**刻意不弹**：口令错和"服务没起"必须分得开，
+ *     否则用户会对着一个永远输不对的框反复试。
+ */
+onMounted(async () => {
+  try {
+    const me = await whoami()
+    auth.currentUser.value = me.user
+    auth.gateOn.value = me.authenticated
+  } catch {
+    /* 401 已由 onUnauthorized 处理；其余（网关没通）留给系统状态页去说 */
+  }
+})
+
+function openUnlock() {
+  unlockError.value = ''
+  auth.unlockVisible.value = true
+}
+
+/**
+ * 验证并保存口令。
+ *
+ * ⚠️ **先存再验，验失败再回滚**（而不是验完再存）：`whoami()` 走的是同一套
+ *   `authHeaders()`，口令不先进 state 的话，这次验证请求根本没带口令、
+ *   必然是 401 —— 那会变成一个"永远提示口令错"的死循环。
+ */
+async function submitUnlock() {
+  const v = draft.value.trim()
+  if (!v || busy.value) return
+  busy.value = true
+  unlockError.value = ''
+  const prev = auth.passphrase.value
+  auth.setPass(v)
+  try {
+    const me = await whoami()
+    auth.currentUser.value = me.user
+    auth.gateOn.value = true
+    auth.unlockVisible.value = false
+    draft.value = ''
+    // 通知各页面重取数据（它们可能刚因为 401 显示成空列表）
+    auth.unlockSeq.value += 1
+  } catch (e) {
+    auth.setPass(prev) // 错的不要留下，也别把原来那条好的冲掉
+    unlockError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    busy.value = false
+  }
 }
 </script>
 
@@ -42,6 +126,20 @@ function isActive(path: string) {
         >
           {{ n.label }}
         </router-link>
+        <!-- 身份指示。**这一条不是装饰**：「按人隔离」必须对用户可见 ——
+             同事看到列表里没有自己的报告时，得能一眼看出"是没解锁"，
+             而不是"我的数据丢了"。闸门关着（gateOn === false）时整块不显示。 -->
+        <button
+          v-if="gateOn"
+          type="button"
+          class="who"
+          :class="{ 'is-locked': !me }"
+          :title="me ? '点这里可以换一个口令' : '点这里输入访问口令'"
+          @click="openUnlock"
+        >
+          <span class="who-dot" aria-hidden="true"></span>
+          {{ me ? `已解锁 · ${me}` : '未解锁' }}
+        </button>
       </nav>
     </el-header>
 
@@ -68,6 +166,34 @@ function isActive(path: string) {
       </div>
     </el-footer>
 
+    <!-- ─────────── 解锁（全局，唯一的入口） ─────────── -->
+    <el-dialog
+      v-model="unlockOpen"
+      :title="me ? '切换访问口令' : '输入访问口令'"
+      width="min(440px, 92vw)"
+      align-center
+      :close-on-click-modal="false"
+      append-to-body
+    >
+      <p class="unlock-hint">
+        本系统的报告<b>按人隔离</b>，需要口令才能查看与分析。口令由管理员分发，
+        不会上传到任何地方 —— 它只随请求发给本机的网关。
+      </p>
+      <el-input
+        v-model="draft"
+        type="password"
+        show-password
+        placeholder="访问口令"
+        autocomplete="off"
+        aria-label="访问口令"
+        @keyup.enter="submitUnlock"
+      />
+      <p v-if="unlockError" class="unlock-err">{{ unlockError }}</p>
+      <template #footer>
+        <el-button @click="unlockOpen = false">稍后</el-button>
+        <el-button type="primary" :loading="busy" @click="submitUnlock">解锁</el-button>
+      </template>
+    </el-dialog>
   </el-container>
 </template>
 
@@ -132,6 +258,44 @@ function isActive(path: string) {
   font-weight: 600;
   border-bottom-color: var(--ink);
 }
+/* 身份指示。刻意做成**按钮**（可点开解锁框），但长得像状态而非操作 ——
+   用文字色和一个小圆点区分两态，不用颜色功能色：
+   朱砂在这里会被读成"出错了"，而"还没解锁"不是错误，是流程的起点。 */
+.who {
+  font: inherit;
+  font-size: var(--fs-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    border-color var(--el-transition-duration) ease,
+    color var(--el-transition-duration) ease;
+}
+.who:hover {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+  background: var(--wash);
+}
+.who-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+/* 未解锁：空心点（与要件三态的「存疑」同一种视觉语言 —— 未定，不是否定） */
+.who.is-locked .who-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--ink-3);
+}
+.who.is-locked {
+  color: var(--ink-3);
+}
 .app-main {
   max-width: var(--shell-w);
   width: 100%;
@@ -171,6 +335,22 @@ function isActive(path: string) {
 .foot-text b {
   color: var(--ink);
 }
+/* 对话框里的两段。scoped 属性跟着模板元素走，所以 append-to-body 之后照样命中 */
+.unlock-hint {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: 1.75;
+  color: var(--ink-2);
+}
+.unlock-hint b {
+  color: var(--ink);
+}
+.unlock-err {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-xs);
+  color: var(--cinnabar);
+}
+
 /* 窄屏：品牌竖排、导航独占一整行。
    不这么处理的话，`.brand` 的 nowrap 会把顶栏撑到比视口还宽，
    导航被挤成右侧一条竖列（每个链接一行），整页出现横向滚动条。 */

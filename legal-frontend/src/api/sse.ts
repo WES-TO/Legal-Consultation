@@ -1,4 +1,5 @@
-import type { StageEvent } from './types'
+import { authHeaders, onUnauthorized } from './auth'
+import type { ApiErrorPayload, StageEvent } from './types'
 
 /**
  * 用 fetch + ReadableStream 解析 SSE。
@@ -16,12 +17,29 @@ export async function streamAnalyse(
 ): Promise<void> {
   const res = await fetch('/api/v1/analyse/stream', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ save_report: true, ...body }),
     signal,
   })
 
-  if (!res.ok || !res.body) throw new Error(`分析请求失败：HTTP ${res.status}`)
+  if (!res.ok) {
+    // ★ 401 也要走 onUnauthorized（清口令 + 弹解锁框）。**别省这一步**：
+    //   流式请求走的不是 client.ts 的 post/get，漏掉它就会出现"解锁框弹出来了，
+    //   但点分析还是失败、而且不知道原因"——因为这里原先抛的是一句
+    //   光秃秃的 "分析请求失败：HTTP 401"。
+    if (res.status === 401) {
+      onUnauthorized()
+    }
+    let msg = `分析请求失败：HTTP ${res.status}`
+    try {
+      // 网关的 401 体是 {error, message}（见 PassphraseAuthFilter.writeUnauthorized）
+      msg = ((await res.json()) as ApiErrorPayload).message ?? msg
+    } catch {
+      /* 不是 JSON 就用状态码 */
+    }
+    throw new Error(msg)
+  }
+  if (!res.body) throw new Error('分析请求没有响应体，无法读取进度流')
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder('utf-8')
