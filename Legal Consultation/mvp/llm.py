@@ -406,7 +406,18 @@ def _deepseek_chat(prompt: str, schema: dict, *, model_id: str, model: str, thin
     """一次云端调用。**不含重试** —— 重试在调用方（要区分"可重试"与"立刻回落"）。"""
     payload: dict[str, Any] = {
         "model": model,
-"messages": [{"role": "user", "content": prompt + _schema_hint(schema)}],
+        # ★ Schema 提示必须放在**最前面**，不能接在末尾。
+        #
+        #   前缀缓存只认"完全相同的开头"，所以任何固定文本只要排在第一个会变的东西
+        #   之后，就**永远拿不到命中** —— 它照样按未命中价计费。
+        #   本项目的提示词拼出来是 [系统指令][法条块][用户问题]，从法条块起就开始分叉，
+        #   于是排在末尾的 Schema 一直是白花钱的。
+        #
+        #   实测（2026-10-08，同一批新问题，只换位置）：
+        #       末尾：命中  768 token（35%）
+        #       前面：命中 1536 token（61%）   ← 那 768 就是这段 Schema+示例
+        #   输入侧成本因此降约 43%（单次总成本降约 19%，因为输出占大头）。
+        "messages": [{"role": "user", "content": _schema_hint(schema) + prompt}],
         "stream": False,
         "response_format": {"type": "json_object"},
         "max_tokens": max_tokens if max_tokens is not None else config.DEEPSEEK_MAX_TOKENS,
