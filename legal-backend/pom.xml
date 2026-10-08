@@ -52,6 +52,18 @@
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <!--
+      ★ Spring Boot 4 把 @AutoConfigureMockMvc / MockMvc 的测试自动配置拆到了独立模块，
+        不再随 spring-boot-starter-test 传递。SpaForwardTest 需要它。
+
+        ⚠️ 只加了一个 **test 作用域** 的依赖，运行时依赖仍然只有 starter-web +
+           starter-validation —— 项目"不要 JPA / Redis / Security 全家桶"的取舍没有变。
+    -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-webmvc-test</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>

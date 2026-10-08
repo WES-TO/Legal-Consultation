@@ -64,9 +64,13 @@ public class HealthController {
             down.put("ok", false);
             down.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             down.put("host", props.analysisService());
-            down.put("hint", "先启动 Python 分析服务："
-                + "cd \"B:\\demo\\Legal Consultation\" && "
-                + ".\\.venv\\Scripts\\python.exe -m uvicorn api:app --port 8000");
+            // ★ 启动命令必须写明 --host 127.0.0.1：这个服务**没有鉴权**，
+            //   而 uvicorn 的默认绑定是 0.0.0.0。把默认值留在这里，等于哪天
+            //   uvicorn 改一次默认地址，就会静默地把整条分析链路和 2085 条法条
+            //   暴露到局域网上 —— 而这段提示正是别人照着敲的那一份。
+            down.put("hint", "先启动 Python 分析服务（推荐用一键脚本 scripts\\start-all.bat）。"
+                + "手动起的话：cd \"B:\\demo\\Legal Consultation\" && "
+                + ".\\.venv\\Scripts\\python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000");
             out.put("analysis", down);
         }
 

@@ -50,8 +50,11 @@ onMounted(load)
       <el-alert v-if="err" type="error" :closable="false" show-icon>
         <template #title>连不上分析服务：{{ err }}</template>
         <p class="hint">
-          请确认已启动：<code>cd "B:\demo\Legal Consultation"</code> 然后
-          <code>.\\.venv\\Scripts\\python.exe -m uvicorn api:app --port 8000</code>
+          推荐用一键脚本：<code>scripts\start-all.bat</code>。
+          手动起的话：<code>cd "B:\demo\Legal Consultation"</code> 然后
+          <!-- ★ --host 127.0.0.1 不能省：这个服务没有鉴权，而 uvicorn 默认绑 0.0.0.0。
+               这段文字就是别人照着敲的那一份，写成默认值等于把敞口留在文档里。 -->
+          <code>.\.venv\Scripts\python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000</code>
         </p>
       </el-alert>
 
