@@ -507,8 +507,19 @@ pre code {
 
 /* 这个应用的产物本来就是要打印出来读的文书，顺手把打印态做干净 */
 @media print {
+  /* 页边距交给 @page —— 不设的话浏览器默认边距很小，
+     打印出来正文会贴着纸边，装订/打孔都会压到字。 */
+  @page {
+    margin: 16mm 14mm;
+  }
   body {
     background: #ffffff;
+  }
+  /* 表格/长代码块允许跨页断开：强制 avoid 会让一个长表格整个被推到下一页，
+     前面留一大片空白。卡片那一层已经 avoid 了，够了。 */
+  .el-card table,
+  .el-card pre {
+    break-inside: auto;
   }
   .app-header,
   .app-footer,

@@ -187,6 +187,13 @@ export interface ApiErrorPayload {
 export interface ModelInfo {
   /** 本项目写法 `<provider>/<model>`；无前缀的是历史遗留，前端不再产生 */
   id: string
+  /**
+   * 档次名，显示在模型名**前面**。
+   * ★ 用户是**按需挑档次**，不是按型号挑 —— "flash / pro / flash-thinking"
+   *   这一串对使用者毫无意义，他要回答的只有两个问题：
+   *   "案情能不能出本机"、"要快还是要准"。
+   */
+  tier: string
   /** 上游真实模型名 */
   model: string
   /** 直接显示给人看的一句话，已含代价说明（免费/计费、快/慢、要不要排队） */
@@ -197,6 +204,30 @@ export interface ModelInfo {
   /** 云端模型在没配 key 时为 false —— **要显示成不可用，而不是从列表里消失** */
   available: boolean
   unavailable_reason: string
+  /**
+   * 实测表现，后端正则 **每次现读** `out/bench` 的评测结果算出来的。
+   *
+   * ★ 这些数字**不会**写进 label。原因见 mvp/config.py 的注释：
+   *   把会变的数字写死，就是"刑事门槛写死成 14"那个坑的翻版 ——
+   *   它不会跟着标定/换模型/换机器变，而**没有人会发现**。
+   *   `null` = 这个模型还没跑过评测（那时前端就不显示这一段，而不是显示 0）。
+   */
+  measured: {
+    /** 题集总条数 */
+    n: number
+    /** 真正跑到模型的条数（其余被检索门槛拒了，**不是模型的错**） */
+    ran: number
+    /** 被检索门槛拒答的条数 */
+    refused: number
+    /** 校验闸门通过的条数 */
+    gate_passed: number
+    /** 一条法条都没引用就下结论的条数（闸门会撤回这种结论） */
+    no_cite: number
+    /** 单次耗时中位数（秒） */
+    elapsed_med: number | null
+    /** 题集口径，例如「内置 30 条（民事 15 + 刑事 15）」 */
+    scope: string
+  } | null
 }
 
 export interface ModelsResult {

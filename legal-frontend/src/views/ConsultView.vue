@@ -30,15 +30,75 @@ onMounted(async () => {
 })
 
 /**
- * 下拉里的一行。本地那几项补上实测秒数 —— 后端给的 `local_per_request_s`
- * 是审计里 elapsed_s 的中位数，比任何写死的数字都准。
+ * 第一行：模型名 + **不会变的**代价说明（要不要钱、是不是思考档）。
+ * 秒数不写在这儿 —— 那是当下的实测值，由后端从评测结果里现算。
  */
 function optionLabel(m: ModelInfo): string {
-  if (m.provider === 'ollama') {
-    const s = catalog.value?.local_per_request_s
-    return s ? `本地 ${m.model}（免费 · 约 ${s} 秒 · 需排队）` : `本地 ${m.model}（免费 · 需排队）`
-  }
   return m.label
+}
+
+/**
+ * 第二行：**什么时候该选它** + 大概多久。
+ *
+ * ★ 只留这两样，**刻意不显示通过率之类的指标**：用户在这一步要做的决定是
+ *   "我该选哪个档次"，不是评估模型。指标一多，选择就变成了阅读。
+ *   质量的差别已经写在话里了（"答得反的概率明显更高"），比一个分数更好懂。
+ * ★ 耗时优先取评测实测值；本地模型还没跑过评测时退回审计里的 EMA
+ *   （`local_per_request_s`）—— 两个都是现算的，没有写死的数字。
+ */
+function optionDetail(m: ModelInfo): string {
+  const parts = [m.note]
+  const sec = m.measured?.elapsed_med
+    ?? (m.provider === 'ollama' ? catalog.value?.local_per_request_s : null)
+  if (sec != null) parts.push(`约 ${sec} 秒/次`)
+  return parts.filter(Boolean).join(' ｜ ')
+}
+
+/** 补充信息的输入框内容。不直接绑 store.query ——
+ *  两个框各自干什么必须分得清楚：上面那个是**本次要问的事**，
+ *  这个是**对已有问题的补充**。合成一个框的话，用户会分不清
+ *  自己到底在改旧问题还是提新问题。 */
+const supplement = ref('')
+
+/** 把报告正文存成本地 .md。Blob + a[download]，**不经后端** ——
+ *  报告就在内存里，为一个下载再跑一趟网络没道理。 */
+function downloadMarkdown() {
+  const md = res.value?.markdown
+  if (!md) return
+  const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = res.value?.report_file ?? '法律咨询-报告.md'
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+/**
+ * 保存为 PDF：走浏览器自带的打印，在打印对话框里选「另存为 PDF」。
+ *
+ * ★ 为什么不在**服务端**生成：那要装 weasyprint / 无头浏览器之类
+ *   几百 MB 的东西，与本项目「只装 httpx + jieba、拷到别的机器就能跑」
+ *   直接冲突。而报告本来就是要打印出来读的文书 ——
+ *   `style.css` 里的 `@media print` 早就写好了（隐页头页脚、
+ *   卡片不跨页断开），要不然那段样式就没有用处。
+ */
+function savePdf() {
+  window.print()
+}
+
+/** 补充后重跑。
+ *  ★ 把补充内容**拼进案由本身**（不是另开一个字段）：
+ *     报告、历史记录、审计里记的都是 query 这一个东西，
+ *     另开字段会出现“报告里看不到当时到底问了什么”。
+ *     而且合并后用户在输入框里看得到完整的问题，下一次还能直接改。 */
+async function rerunWithSupplement() {
+  const extra = supplement.value.trim()
+  if (!extra || store.running) return
+  store.query = `${store.query.trim()}
+
+补充：${extra}`
+  supplement.value = ''
+  await store.run()
 }
 
 /**
@@ -103,8 +163,8 @@ function pick(q: string) {
       <el-input
         v-model="store.query"
         type="textarea"
-        :rows="3"
-        maxlength="500"
+        :rows="5"
+        maxlength="1500"
         show-word-limit
         aria-label="案由"
         placeholder="例：房东不退我押金怎么办"
@@ -141,9 +201,10 @@ function pick(q: string) {
             :value="m.id"
             :disabled="!m.available"
           >
+            <span class="opt-tier">{{ m.tier }}</span>
             <span class="opt-main">{{ optionLabel(m) }}</span>
             <span v-if="!m.available" class="opt-off">不可用：{{ m.unavailable_reason }}</span>
-            <span v-else-if="m.note" class="opt-note">{{ m.note }}</span>
+            <span v-else-if="optionDetail(m)" class="opt-note">{{ optionDetail(m) }}</span>
           </el-option>
         </el-select>
         <el-button type="primary" :loading="store.running" @click="store.run()">
@@ -274,6 +335,13 @@ function pick(q: string) {
             {{ view === 'doc'
               ? '和命令行输出的报告一致，从头读到尾'
               : '拆成卡片和表格，便于逐项核对要件与检索分数' }}
+          </span>
+          <!-- 导出按钮：**no-print**，否则它们会跟着报告一起被印进 PDF 里 -->
+          <span class="export no-print">
+            <el-button size="small" :disabled="!res.report_file" @click="downloadMarkdown">
+              下载 Markdown
+            </el-button>
+            <el-button size="small" @click="savePdf">保存为 PDF</el-button>
           </span>
         </div>
 
@@ -413,6 +481,51 @@ function pick(q: string) {
 
       </template>
       <!-- 结构化视图结束 -->
+
+      <!-- ───── 补充信息后重新分析 ─────
+           放在两种视图之外：不管用户在看文书还是看结构化，都能找到它。
+           报告本身已经列出了「需要您补充的信息」（need_to_ask），
+           所以这里把那几条原样列出来当提醒，而不是让他回头去翻。 -->
+      <el-card shadow="never" class="card no-print">
+        <template #header>
+          <div class="sec">
+            <b>补充信息后重新分析</b>
+            <span class="hint">
+              事实越具体（时间、金额、有没有书面材料），分析越准。
+              补充的内容会<b>接在案由后面</b>再跑一次 —— 你能在输入框里看到它被加在了哪里。
+            </span>
+          </div>
+        </template>
+
+        <div v-if="analysis?.need_to_ask?.length" class="asks-ref">
+          <span class="hint">报告说还缺这些：</span>
+          <ul class="asks">
+            <li v-for="(q, i) in analysis.need_to_ask" :key="i">{{ q }}</li>
+          </ul>
+        </div>
+
+        <el-input
+          v-model="supplement"
+          type="textarea"
+          :rows="3"
+          maxlength="1500"
+          show-word-limit
+          aria-label="补充信息"
+          placeholder="例：2026年3月1日签的合同，约定押一付三，微信转账记录还在，房东说墙面有损坏"
+          @keydown.ctrl.enter="rerunWithSupplement"
+        />
+        <div class="controls">
+          <el-button
+            type="primary"
+            :loading="store.running"
+            :disabled="!supplement.trim()"
+            @click="rerunWithSupplement"
+          >
+            补充后重新分析
+          </el-button>
+          <span class="hint">Ctrl + Enter 提交</span>
+        </div>
+      </el-card>
     </template>
   </div>
 </template>
@@ -447,12 +560,46 @@ function pick(q: string) {
 .sel-model {
   width: 190px;
 }
+/* 导出按钮推到 viewbar 右端 */
+.export {
+  margin-left: auto;
+  display: inline-flex;
+  gap: var(--sp-1);
+}
+/* 补充信息卡里，把报告说"还缺什么"原样列出来当提醒 */
+.asks-ref {
+  margin-bottom: var(--sp-3);
+}
+.asks-ref .asks {
+  margin: var(--sp-1) 0 0;
+  padding-left: 20px;
+  font-size: var(--fs-sm);
+  line-height: 1.8;
+  color: var(--ink-2);
+}
 /* 下拉里每行的第二段说明。主文案给"选什么"，说明给"代价是什么" ——
    两者都必须在，只有主文案的话用户不知道选它意味着什么。 */
 .opt-main {
   margin-right: var(--sp-2);
 }
+/* 档次标签：下拉里**第一个**看到的东西 —— 用户是按档次选的。
+   用淡墨底 + 等宽感，跟模型名区分开，但**不用任何功能色**：
+   档次高低不是"好坏"，也不是告警。 */
+.opt-tier {
+  display: inline-block;
+  min-width: 5.5em;
+  margin-right: var(--sp-2);
+  padding: 0 6px;
+  border-radius: var(--r-1);
+  background: var(--wash);
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
 .opt-note {
+  /* 「什么时候用 + 实测数字」那一段会长（"默认本地档：… ｜ 实测 47s/条 · 闸门 20/28"），
+     跟主文案挤在一行会把下拉撑得很难看 —— 让它另起一行。 */
+  display: block;
   font-size: var(--fs-xs);
   color: var(--ink-3);
 }

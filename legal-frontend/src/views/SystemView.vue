@@ -21,6 +21,7 @@ const err = ref<string | null>(null)
 const analysis = computed(() => h.value?.analysis ?? null)
 const ollama = computed(() => analysis.value?.ollama ?? null)
 const queue = computed(() => analysis.value?.queue ?? null)
+const quota = computed(() => analysis.value?.quota ?? null)
 const norms = computed(() =>
   Object.entries(analysis.value?.norms ?? {}).map(([k, v]) => ({ k, ...v })),
 )
@@ -107,6 +108,21 @@ onMounted(load)
           <el-descriptions-item label="单次推理约">
             <span class="num">{{ queue?.per_request_s ?? '—' }}</span> 秒
             <span class="hint">历史实测的加权平均</span>
+          </el-descriptions-item>
+          <!-- ★ 额度要主动显示，不能只在撞上 429 时才让人知道：
+               用户看到"今天还能问几次"，才会在快用完时自己改用本地模型；
+               看不到的话，被拒的第一反应是"系统坏了"然后反复重试。 -->
+          <el-descriptions-item label="云端额度">
+            <template v-if="quota">
+              <template v-if="quota.remaining === null">
+                <el-tag size="small" effect="plain">不限</el-tag>
+              </template>
+              <template v-else>
+                <span class="num">{{ quota.remaining }}</span> / {{ quota.limit }} 次
+                <span class="hint">（今天已用 {{ quota.used }}）</span>
+              </template>
+            </template>
+            <span v-else class="hint">未知</span>
           </el-descriptions-item>
         </el-descriptions>
 

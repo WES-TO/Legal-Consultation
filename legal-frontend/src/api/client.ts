@@ -62,6 +62,12 @@ export interface HealthResult {
       per_request_s: number
       eta_s: number
     }
+    /**
+     * 今天的云端额度。**要让用户看得到** —— "问了几次就被拒"如果只体现为一个
+     * 429，体验上等于系统坏了（他会反复重试，而重试不会让额度回来）。
+     * `remaining` 为 null = 不限。
+     */
+    quota?: { limit: number; used: number; remaining: number | null }
     /** 以下仅在 Python 不可用时存在 */
     error?: string
     host?: string
