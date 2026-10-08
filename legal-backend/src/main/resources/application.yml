@@ -52,7 +52,12 @@ legal:
   auth:
     # ⚠️ 打开但一条口令都没配时是 **fail-closed**：所有 /api/** 一律 401，
     #   而不是"没人能过就放行"。这不是 bug —— 见 AuthProperties 的 javadoc。
-    #   临时关掉（回到改造前的形态）就把这里改成 false，不需要动代码。
+    #   临时关掉（回到改造前的形态）：★ **要改的是 application-local.yml，不是这一行**。
+    #   本文件里的值会被 application-local.yml 盖掉（`spring.config.import` 的导入文档
+    #   排在导入它的文档之后，后者优先）。2026-10-08 实测：两个文件写法冲突时，
+    #   生效的是 application-local.yml 那一份 —— 只改这里会"改了却没反应"。
+    #   ⚠️ 关掉不只是"不用输口令"：报告的按人隔离**一起失效**
+    #   （`ReportController.visible()` 在闸门关着时整条不过滤），回到全量可见。
     enabled: true
 
     # ⚠️ **口令不写在这里**，这个文件是进仓库的。真实口令在

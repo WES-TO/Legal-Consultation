@@ -90,6 +90,7 @@ New-NetFirewallRule -DisplayName "法律咨询网关 8080" -Direction Inbound `
 | `POST /api/v1/search` | 法条库探针，不调模型、秒回 |
 | `GET  /api/v1/health` | 三服务聚合（**免鉴权**：没登录时就该能判断"是服务没起还是口令不对"） |
 | `GET  /api/v1/auth/whoami` | 当前身份。**刻意不免鉴权** —— 它本身就是"这个口令对不对"的探针 |
+| `GET  /api/v1/models` | 可用模型清单（前端下拉的数据源）。**纯转发给 Python，网关不自己算** |
 | `GET  /api/v1/reports` | 历史报告列表（读 `out/` + `logs/audit.jsonl`），**按归属过滤** |
 | `GET  /api/v1/reports/{name}` | 报告正文。别人的报告返 **404 而不是 403** |
 | `GET  /api/v1/norms` | 法条库浏览（前端 `NormsView.vue` 已消费）⚠️ **字面筛选，不是检索** |
@@ -208,6 +209,27 @@ index.html，前端拿一坨 HTML 当 JS 解析）。**但报告详情页的地�
 | SPA 全路由 | ✅ `/` `/consult` `/history` `/norms` `/probe` `/system` `/report` **以及** `/report/xxx.md` 全部回退到 index.html |
 | 静态资源不被吞 | ✅ `/assets/nope.js` 仍是 404，没被换成 index.html |
 | 一键脚本 | ✅ `start-all.bat` 起两个服务并各自等到健康；停掉 8080/8000 上的**本项目**进程，**完全没碰**同期占着 8080 的无关 Tomcat 与 11434 |
+
+### 2026-10-08 第 2 阶段（接入云侧）实测
+
+⚠️ **本机没有 `DEEPSEEK_API_KEY`**，所以下面全是**桩服务**验的（本机起一个冒充
+`/chat/completions` 的服务，把 `DEEPSEEK_BASE_URL` 指过去）。真要真云的几条没打勾。
+
+| 项 | 结果 |
+|---|---|
+| 请求体形状 | ✅ 非思考档发 `thinking:{type:disabled}`、`response_format:json_object`、`max_tokens`；**不夹带** `num_ctx`/`keep_alive`/`options`/`seed`（云端不认） |
+| 提示词 | ✅ 内嵌 Schema + 形状示例，**含 "json" 字样**（官方硬要求，缺了模型可能输出空白直到撞上限） |
+| `user_id` | ✅ 发的是 `sha256(人名)` 前 16 位；人名本身不出本机 |
+| `finish_reason` | ✅ `length`→`TruncatedError`（复用既有重试）；`content_filter`→普通错误（**不**回落，重试无意义）；`insufficient_system_resource`/`aborted`→可回落 |
+| 空 content | ✅ 当**可重试**处理（官方已知问题），实测重试后成功 |
+| 429 | ✅ 退避重试后成功 |
+| 402 | ✅ 重试耗尽 → **回落本地**，且 `meta.degraded` 与**报告头**都写明"已降级" |
+| 云端+本地都失败 | ✅ 两条原因**一起报**（只报"连不上 Ollama"会把人引去启 Ollama，而真因是云端那条） |
+| 401 | ✅ 错误信息里**不含 key**（只带 key 的 sha256 前 8 位便于核对） |
+| 缺必需字段 | ✅ 本地结构校验拦下（云端只保证是合法 JSON，不保证合我们的 Schema） |
+| 并发拆分 | ✅ 本地 4s / 云端 0.3s 同时打：云端 **1.4s 就进入生成**，本地那一路 **5.8s 才结束**——云端没有被排队挡住 |
+| `/api/v1/models` | ✅ 经网关（带口令）返回完整目录；不带口令 **401** |
+| 审计 | ✅ 每条都带 `provider` / `prompt_tokens` / `completion_tokens`；云端另带 `reasoning_tokens` / `cache_hit_tokens` |
 
 ---
 
