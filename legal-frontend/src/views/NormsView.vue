@@ -64,22 +64,26 @@ function search() {
 watch(page, load)
 
 onMounted(load)
+
 </script>
 
 <template>
-  <div class="wrap">
+  <div class="page">
     <el-card shadow="never" class="card">
       <template #header>
-        <b>法条库浏览</b>
-        <span class="hint">
-          按条号 / 关键词<b>字面</b>筛选，直接读法条文件，<b>不调模型</b>。
-        </span>
+        <div class="sec">
+          <b>法条库浏览</b>
+          <span class="hint">
+            按条号 / 关键词<b>字面</b>筛选，直接读法条文件，<b>不调模型</b>。
+          </span>
+        </div>
       </template>
 
       <!--
         ★ 这段提示是这一页存在的前提，不是装饰。
           接口做的是字面匹配，和「检索」是两件事，两者结果会明显不同 ——
           不说明的话，用户会拿这里的"搜不到"去判断"库里没有"。
+          所以这里保留告警色：它要拦住的是一次真实的误判。
       -->
       <el-alert type="warning" :closable="false" show-icon class="notice">
         <template #title>这里是<b>字面筛选</b>，不是检索</template>
@@ -96,8 +100,10 @@ onMounted(load)
 
       <div class="bar">
         <el-radio-group v-model="mode">
-          <el-radio-button value="civil">民事 · 1271 条</el-radio-button>
-          <el-radio-button value="criminal">刑事 · 506 条</el-radio-button>
+          <el-radio-button value="civil">民事 · <span class="num">1271</span> 条</el-radio-button>
+          <el-radio-button value="criminal">
+            刑事 · <span class="num">506</span> 条
+          </el-radio-button>
         </el-radio-group>
 
         <el-input
@@ -105,19 +111,18 @@ onMounted(load)
           placeholder="按条号或关键词筛选，如「第一百八十八条」「诉讼时效」"
           clearable
           class="search"
+          aria-label="按条号或关键词筛选"
           @keydown.enter="search"
-        >
-          <template #append>
-            <el-button :loading="loading" @click="search">筛选</el-button>
-          </template>
-        </el-input>
+        />
+        <!-- 同样不放进 #append：EP 会把槽内按钮刷成透明底 -->
+        <el-button :loading="loading" @click="search">筛选</el-button>
       </div>
 
-      <div class="meta">
+      <div class="meta hint">
         <span v-if="data">
-          共 <b>{{ total }}</b> 条　·　文件 <code>{{ data.norm_file }}</code>
+          共 <b class="num">{{ total }}</b> 条　·　文件 <code>{{ data.norm_file }}</code>
         </span>
-        <span v-if="q.trim()" class="filtering">（已按「{{ q.trim() }}」筛选）</span>
+        <span v-if="q.trim()">（已按「{{ q.trim() }}」筛选）</span>
       </div>
     </el-card>
 
@@ -134,46 +139,33 @@ onMounted(load)
         "
       />
 
-      <el-pagination
-        v-if="total > pageSize"
-        v-model:current-page="page"
-        :page-size="pageSize"
-        :total="total"
-        layout="prev, pager, next, jumper, total"
-        class="pager"
-      />
+      <div v-if="total > pageSize" class="pager">
+        <el-pagination
+          v-model:current-page="page"
+          :page-size="pageSize"
+          :total="total"
+          layout="prev, pager, next, jumper, total"
+        />
+      </div>
     </el-card>
   </div>
 </template>
 
 <style scoped>
-.wrap {
-  max-width: 960px;
-  margin: 0 auto;
-}
-.card {
-  margin-bottom: 12px;
-}
-.hint {
-  margin-left: 8px;
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
+/*
+ * 改版前这一页自己设了 max-width: 960px（其余页面都是满宽），
+ * 靠 margin-bottom 拉开卡片间距而不是 gap —— 两处都不一致，已统一。
+ */
 .notice {
-  margin-bottom: 12px;
+  margin-bottom: var(--sp-3);
 }
 .notice-body {
-  font-size: 12px;
-  line-height: 1.7;
-}
-.notice-body code {
-  background: var(--el-fill-color);
-  padding: 0 4px;
-  border-radius: 3px;
+  font-size: var(--fs-xs);
+  line-height: 1.75;
 }
 .bar {
   display: flex;
-  gap: 12px;
+  gap: var(--sp-3);
   align-items: center;
   flex-wrap: wrap;
 }
@@ -182,18 +174,6 @@ onMounted(load)
   min-width: 260px;
 }
 .meta {
-  margin-top: 10px;
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-.meta code {
-  font-family: ui-monospace, monospace;
-}
-.filtering {
-  margin-left: 6px;
-}
-.pager {
-  margin-top: 12px;
-  justify-content: center;
+  margin-top: var(--sp-2);
 }
 </style>

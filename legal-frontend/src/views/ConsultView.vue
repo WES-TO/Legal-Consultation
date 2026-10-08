@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
+import Mark, { type MarkShape, type MarkTone } from '@/components/Mark.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
 import NormCard from '@/components/NormCard.vue'
+import ScoreRuler from '@/components/ScoreRuler.vue'
 import StageTimeline from '@/components/StageTimeline.vue'
 import { useAnalysisStore } from '@/stores/analysis'
 import type { Met } from '@/api/types'
@@ -22,15 +24,24 @@ const view = ref<'doc' | 'structured'>('doc')
 const res = computed(() => store.result)
 const rej = computed(() => store.rejected)
 const analysis = computed(() => res.value?.analysis)
-const threshold = computed(() =>
-  res.value?.mode === 'criminal' ? 14 : res.value?.mode === 'civil' ? 27 : undefined,
-)
+// ★ 门槛**只能由后端给**：store.threshold 来自 SSE 的 retrieved / rejected 事件。
+//   原先这里写死 `criminal ? 14 : civil ? 27`，而刑事门槛早就重标成 26.5 ——
+//   刻度尺上的门槛线一直画在错的位置（画得比真实门槛低一截），
+//   而且**看不出是错的**：一个写死的数字不会跟着标定变。
+//   门槛是按语料标定的（BM25 标尺随库规模变），前端唯一能做的就是别复制它。
+const threshold = computed(() => store.threshold ?? undefined)
 
-const MET: Record<Met, { icon: string; text: string; type: 'success' | 'danger' | 'warning' }> = {
-  yes: { icon: '✅', text: '满足', type: 'success' },
-  no: { icon: '❌', text: '不成立', type: 'danger' },
-  // 「存疑」= 用户没说、无从判断。**不等于不成立** —— 这个区分很重要，别让 UI 把它画成红色
-  unclear: { icon: '⚠️', text: '存疑', type: 'warning' },
+/**
+ * 三态 → 印记。
+ *
+ * ★ 「存疑」= 用户没说、无从判断，**不等于不成立**。
+ *   这个区分是整个系统的立身之本，所以它在视觉上必须是**空心圈**（未定），
+ *   而不是拟一个偏负面的颜色。空心圈在黑白打印和色觉障碍下依然读得出来。
+ */
+const MET: Record<Met, { shape: MarkShape; tone: MarkTone; text: string }> = {
+  yes: { shape: 'check', tone: 'ink', text: '满足' },
+  no: { shape: 'cross', tone: 'cinnabar', text: '不成立' },
+  unclear: { shape: 'ring', tone: 'muted', text: '存疑' },
 }
 
 const examples = [
@@ -47,52 +58,69 @@ function pick(q: string) {
 </script>
 
 <template>
-  <div class="wrap">
+  <div class="page">
     <!-- ─────────── 输入区 ─────────── -->
     <el-card shadow="never" class="card">
+      <!-- 说明写在**常驻的标签行**里，而不是塞进 placeholder：
+           placeholder 一打字就没了，而"事实越具体越准"这句话恰恰要在
+           用户开始打字之后才最有用 -->
+      <div class="field-head">
+        <span class="field-label">案由</span>
+        <span class="hint">
+          用日常语言描述你的问题。事实说得越具体（时间、金额、有没有书面材料），分析越准。
+        </span>
+      </div>
       <el-input
         v-model="store.query"
         type="textarea"
         :rows="3"
         maxlength="500"
         show-word-limit
-        placeholder="用日常语言描述你的问题。事实说得越具体（时间、金额、有没有书面材料），分析越准。"
+        aria-label="案由"
+        placeholder="例：房东不退我押金怎么办"
         @keydown.ctrl.enter="store.run()"
       />
       <div class="controls">
-        <el-select v-model="store.mode" style="width: 132px">
+        <el-select v-model="store.mode" class="sel-mode" aria-label="问题类型">
           <el-option label="自动判定" value="auto" />
           <el-option label="民事" value="civil" />
           <el-option label="刑事" value="criminal" />
           <el-option label="程序" value="procedure" />
         </el-select>
-        <el-select v-model="store.model" style="width: 190px">
+        <!-- placeholder 写「默认模型」而不是让它显示"请选择"：
+             store.model 初值是空串，而 Element 把空串当"未选择"处理，
+             所以不给 placeholder 的话会显示一个用户从没选过的"请选择"。 -->
+        <el-select
+          v-model="store.model"
+          class="sel-model"
+          placeholder="默认模型"
+          aria-label="模型"
+        >
           <el-option label="默认模型" value="" />
           <el-option label="qwen2.5:7b-instruct" value="qwen2.5:7b-instruct" />
           <el-option label="qwen2.5:3b-instruct（快一倍，准确率低）" value="qwen2.5:3b-instruct" />
         </el-select>
-        <el-button
-          type="primary"
-          :loading="store.running"
-          @click="store.run()"
-        >
+        <el-button type="primary" :loading="store.running" @click="store.run()">
           {{ store.running ? `分析中 ${store.elapsedTick}s` : '开始分析' }}
         </el-button>
         <span class="hint">Ctrl + Enter 提交</span>
       </div>
 
+      <!-- 用真正的 button 而不是给 el-tag 挂 @click：
+           这样能被 Tab 到、能被 Enter 触发，鼠标悬停还能看到完整问题
+           （原来截断成 14 个字且没有任何办法看到全文） -->
       <div class="examples">
         <span class="hint">试试：</span>
-        <el-tag
+        <button
           v-for="q in examples"
           :key="q"
-          size="small"
-          effect="plain"
+          type="button"
           class="ex"
+          :title="q"
           @click="pick(q)"
         >
           {{ q.slice(0, 14) }}…
-        </el-tag>
+        </button>
       </div>
     </el-card>
 
@@ -120,28 +148,30 @@ function pick(q: string) {
     </el-alert>
 
     <!-- ─────────── 拒答（红线 2） ─────────── -->
+    <!-- 拒答不是故障，是设计：所以它**不用告警色**（那会把它说成"出错了"），
+         改用一条中性灰旁注 + 一把分数尺，让人看清"差多少、库里有什么" -->
     <el-card v-if="rej" shadow="never" class="card reject">
       <template #header>
-        <div class="reject-head">
-          <el-tag type="info" effect="dark">未覆盖</el-tag>
+        <div class="sec">
+          <el-tag type="info" effect="plain">未覆盖</el-tag>
           <b>{{ rej.message }}</b>
         </div>
       </template>
-      <!-- 拒答不是故障，是设计。必须让用户看到"差多少、库里有什么" -->
       <el-descriptions :column="4" border size="small">
-        <el-descriptions-item label="检索最高分">{{ rej.detail.top_score }}</el-descriptions-item>
-        <el-descriptions-item label="门槛">{{ rej.detail.threshold }}</el-descriptions-item>
-        <el-descriptions-item label="还差">
-          <b class="gap">{{ rej.detail.gap }}</b>
+        <el-descriptions-item label="检索最高分">
+          <span class="num">{{ rej.detail.top_score }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="库里条文数">{{ rej.detail.norm_count }}</el-descriptions-item>
+        <el-descriptions-item label="门槛">
+          <span class="num">{{ rej.detail.threshold }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="还差">
+          <b class="gap num">{{ rej.detail.gap }}</b>
+        </el-descriptions-item>
+        <el-descriptions-item label="库里条文数">
+          <span class="num">{{ rej.detail.norm_count }}</span>
+        </el-descriptions-item>
       </el-descriptions>
-      <el-progress
-        class="reject-bar"
-        :percentage="Math.min(100, Math.round(((rej?.detail.top_score ?? 0) / (rej?.detail.threshold || 1)) * 100))"
-        :status="'exception'"
-        :format="() => `${rej?.detail.top_score ?? '—'} / ${rej?.detail.threshold ?? '—'}`"
-      />
+      <ScoreRuler :score="rej.detail.top_score" :threshold="rej.detail.threshold" />
       <p class="hint">当前收录：{{ rej.detail.areas.join('、') }}</p>
       <p class="hint">
         {{ rej.hint }} —— 可以到
@@ -154,7 +184,7 @@ function pick(q: string) {
     <template v-if="res && analysis">
       <el-card shadow="never" class="card">
         <template #header>
-          <div class="head">
+          <div class="sec">
             <el-tag type="primary" effect="dark">{{ res.mode_label }}模式</el-tag>
             <span class="hint">{{ res.mode_reason }}</span>
             <el-tag
@@ -169,15 +199,20 @@ function pick(q: string) {
 
         <el-descriptions :column="4" size="small" border>
           <el-descriptions-item label="模型">{{ res.model }}</el-descriptions-item>
-          <el-descriptions-item label="耗时">{{ res.meta.elapsed_s }} 秒</el-descriptions-item>
+          <el-descriptions-item label="耗时">
+            <span class="num">{{ res.meta.elapsed_s }}</span> 秒
+          </el-descriptions-item>
           <el-descriptions-item label="速度">
-            {{ res.meta.tok_per_s ?? '—' }} tok/s
+            <span class="num">{{ res.meta.tok_per_s ?? '—' }}</span> tok/s
           </el-descriptions-item>
           <el-descriptions-item label="把握">
+            <!-- 把握度是一条单调的严重度梯度：只有**低**才配拿朱砂。
+                 改版前是 高=绿 / 中=黄 / 低=蓝 —— 换个配色之后会变成
+                 "低把握"是冷静的灰、而"中把握"是刺眼的红，恰好反了。 -->
             <el-tag
               size="small"
               :type="analysis.confidence === '高' ? 'success'
-                : analysis.confidence === '中' ? 'warning' : 'info'"
+                : analysis.confidence === '中' ? 'info' : 'danger'"
             >
               {{ analysis.confidence }}
             </el-tag>
@@ -220,8 +255,10 @@ function pick(q: string) {
       <!-- 大前提 -->
       <el-card shadow="never" class="card">
         <template #header>
-          <b>一、大前提：法条原文</b>
-          <span class="hint">以下由系统从法条库检索并<b>原文引用，非模型生成</b></span>
+          <div class="sec">
+            <b>一、大前提：法条原文</b>
+            <span class="hint">以下由系统从法条库检索并<b>原文引用，非模型生成</b></span>
+          </div>
         </template>
         <NormCard
           v-for="n in res.cited"
@@ -248,7 +285,9 @@ function pick(q: string) {
 
       <!-- 小前提 -->
       <el-card v-if="analysis.facts.length" shadow="never" class="card">
-        <template #header><b>二、小前提：案件事实</b></template>
+        <template #header>
+          <div class="sec"><b>二、小前提：案件事实</b></div>
+        </template>
         <el-table :data="analysis.facts" size="small" border>
           <el-table-column prop="id" label="编号" width="70" />
           <el-table-column prop="text" label="事实" />
@@ -259,19 +298,30 @@ function pick(q: string) {
       <!-- 要件分析 -->
       <el-card v-if="analysis.elements.length" shadow="never" class="card">
         <template #header>
-          <b>三、要件分析</b>
-          <span class="hint">
-            要件出现 <b>❌ 不成立</b> 才否定该罪/该请求；<b>⚠️ 存疑</b> 属事实未明，不据此否定
-          </span>
+          <div class="sec">
+            <b>三、要件分析</b>
+            <!-- 说明里直接放上那两个印记：读表格之前先认识符号，一个来回就学会了 -->
+            <span class="hint">
+              要件出现
+              <Mark shape="cross" tone="cinnabar" />
+              <b>不成立</b> 才否定该罪/该请求；
+              <Mark shape="ring" tone="muted" />
+              <b>存疑</b> 属事实未明，不据此否定
+            </span>
+          </div>
         </template>
         <el-table :data="analysis.elements" size="small" border>
           <el-table-column prop="norm_id" label="法条" width="110" />
           <el-table-column prop="element" label="要件" width="110" />
-          <el-table-column label="是否成立" width="96">
+          <el-table-column label="是否成立" width="106">
             <template #default="{ row }">
-              <el-tag :type="MET[row.met as Met]?.type ?? 'info'" size="small">
-                {{ MET[row.met as Met]?.icon }} {{ MET[row.met as Met]?.text ?? row.met }}
-              </el-tag>
+              <span class="met">
+                <Mark
+                  :shape="MET[row.met as Met]?.shape ?? 'ring'"
+                  :tone="MET[row.met as Met]?.tone ?? 'muted'"
+                />
+                {{ MET[row.met as Met]?.text ?? row.met }}
+              </span>
             </template>
           </el-table-column>
           <el-table-column prop="why" label="说明" />
@@ -283,7 +333,9 @@ function pick(q: string) {
 
       <!-- 争议焦点 -->
       <el-card v-if="analysis.issues?.length" shadow="never" class="card">
-        <template #header><b>四、争议焦点</b></template>
+        <template #header>
+          <div class="sec"><b>四、争议焦点</b></div>
+        </template>
         <div v-for="(it, i) in analysis.issues" :key="i" class="issue">
           <p class="q">{{ i + 1 }}. {{ it.question }}</p>
           <p v-if="it.side_a" class="side"><b>控方/一方：</b>{{ it.side_a }}</p>
@@ -293,7 +345,9 @@ function pick(q: string) {
 
       <!-- 结论 -->
       <el-card shadow="never" class="card">
-        <template #header><b>五、结论</b></template>
+        <template #header>
+          <div class="sec"><b>五、结论</b></div>
+        </template>
         <p v-if="analysis.conclusion" class="concl">{{ analysis.conclusion }}</p>
         <p v-else class="hint">系统未给出结论（闸门未通过）。</p>
         <p v-if="analysis.if_not" class="side">
@@ -303,7 +357,9 @@ function pick(q: string) {
 
       <!-- 追问 -->
       <el-card v-if="analysis.need_to_ask?.length" shadow="never" class="card">
-        <template #header><b>六、需要您补充的信息</b></template>
+        <template #header>
+          <div class="sec"><b>六、需要您补充的信息</b></div>
+        </template>
         <ol class="asks">
           <li v-for="(q, i) in analysis.need_to_ask" :key="i">{{ q }}</li>
         </ol>
@@ -316,102 +372,119 @@ function pick(q: string) {
 </template>
 
 <style scoped>
-.wrap {
+/*
+ * 本页只写"这一页特有"的样式。.page / .card / .hint / .num / .sec / .pager
+ * 都在 style.css 里统一定义（改版前每个页面各复制一份，数值还互不相同）。
+ */
+.field-head {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
+  align-items: baseline;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-2);
 }
-.card {
-  border-radius: 10px;
+.field-label {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  letter-spacing: 0.06em;
 }
 .controls {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-top: 12px;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
   flex-wrap: wrap;
 }
-.hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+.sel-mode {
+  width: 132px;
+}
+.sel-model {
+  width: 190px;
 }
 .examples {
-  margin-top: 10px;
+  margin-top: var(--sp-3);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-1);
   flex-wrap: wrap;
 }
+/* 真实的按钮元素，但长成卷宗索引条的样子 */
 .ex {
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-1);
+  padding: 1px 6px;
   cursor: pointer;
+  transition:
+    border-color var(--el-transition-duration) ease,
+    color var(--el-transition-duration) ease;
 }
-.head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+.ex:hover {
+  color: var(--ink);
+  border-color: var(--rule-strong);
+  background: var(--wash);
 }
+/* 闸门标签推到卡片头的右端 */
 .right {
   margin-left: auto;
 }
-.reject-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+/* 拒答卡：中性灰旁注标记它是"另一类结果"，不是"出错了" */
+.reject {
+  border-left: 2px solid var(--rule-strong);
 }
 .gap {
-  color: var(--el-color-danger);
-}
-.reject-bar {
-  margin-top: 14px;
+  color: var(--cinnabar);
 }
 .err {
   white-space: pre-wrap;
-  font-size: 12px;
-  margin: 6px 0 0;
+  font-size: var(--fs-xs);
+  margin: var(--sp-1) 0 0;
 }
 .err-code {
-  margin-left: 8px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-left: var(--sp-2);
+  font-family: var(--font-mono);
 }
 .mt {
-  margin-top: 12px;
+  margin-top: var(--sp-3);
 }
 .viewbar {
-  margin-top: 14px;
+  margin-top: var(--sp-3);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--sp-3);
   flex-wrap: wrap;
 }
 .viol {
-  margin: 6px 0 0;
+  margin: var(--sp-1) 0 0;
   padding-left: 18px;
-  font-size: 12px;
+  font-size: var(--fs-xs);
 }
 .charge {
-  margin: 12px 0 0;
+  margin: var(--sp-3) 0 0;
 }
 .issue {
-  padding: 8px 0;
-  border-bottom: 1px dashed var(--el-border-color-lighter);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--rule);
 }
 .issue:last-child {
   border-bottom: none;
 }
 .q {
-  margin: 0 0 4px;
+  margin: 0 0 var(--sp-1);
   font-weight: 600;
 }
 .side {
   margin: 2px 0;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
 }
 .concl {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
-  line-height: 1.8;
+  line-height: var(--lh-base);
   margin: 0;
 }
 .asks {
@@ -419,12 +492,12 @@ function pick(q: string) {
   padding-left: 20px;
   line-height: 2;
 }
-.md {
-  white-space: pre-wrap;
-  font-size: 12px;
-  line-height: 1.7;
-  max-height: 520px;
-  overflow: auto;
-  margin: 0;
+/* 要件三态：印记 + 文字标签。文字必须有 —— 印记负责形状区分，
+   文字负责无歧义，两者缺一不可 */
+.met {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 </style>

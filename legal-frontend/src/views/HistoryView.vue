@@ -13,6 +13,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
+import Mark from '@/components/Mark.vue'
 import { listReports } from '@/api/client'
 import type { ReportSummary } from '@/api/types'
 
@@ -67,6 +68,7 @@ function onPage(p: number) {
 
 onMounted(load)
 
+
 function open(row: ReportSummary) {
   router.push(`/report/${row.name}`)
 }
@@ -84,35 +86,42 @@ function modeLabel(m: ReportSummary['mode']): string {
   return '—'
 }
 
+/**
+ * 把握度 → 标签类型。单调梯度，**只有「低」用朱砂**：
+ * 配色的语义约定是"红 = 否定与风险"，把握度里真正该报警的只有最低那一档。
+ * （与 ConsultView 里的映射保持一致。）
+ */
 function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
   if (c === '高') return 'success'
-  if (c === '中') return 'warning'
+  if (c === '中') return 'info'
   if (c === '低') return 'danger'
   return 'info'
 }
 </script>
 
 <template>
-  <div class="wrap">
+  <div class="page">
     <el-card shadow="never" class="card">
       <template #header>
-        <b>历史记录</b>
-        <span class="hint">
-          共 {{ total }} 份 · 来自后端落盘的 <code>out/*.md</code> 与
-          <code>logs/audit.jsonl</code>
-        </span>
-        <div class="right">
-          <el-input
-            v-model="keyword"
-            placeholder="按咨询内容搜索"
-            clearable
-            size="small"
-            style="width: 220px"
-            @input="onSearchInput"
-            @keyup.enter="onSearch"
-            @clear="onSearch"
-          />
-          <el-button size="small" :loading="loading" @click="onSearch">刷新</el-button>
+        <div class="head-row">
+          <b>历史记录</b>
+          <span class="hint">
+            共 <span class="num">{{ total }}</span> 份 · 来自后端落盘的
+            <code>out/*.md</code> 与 <code>logs/audit.jsonl</code>
+          </span>
+          <div class="head-tools">
+            <el-input
+              v-model="keyword"
+              placeholder="按咨询内容搜索"
+              clearable
+              size="small"
+              class="search"
+              @input="onSearchInput"
+              @keyup.enter="onSearch"
+              @clear="onSearch"
+            />
+            <el-button size="small" :loading="loading" @click="onSearch">刷新</el-button>
+          </div>
         </div>
       </template>
 
@@ -126,7 +135,7 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
       >
         <el-table-column label="生成时间" width="132">
           <template #default="{ row }">
-            <span class="mono">{{ fmtTime(row.ts) }}</span>
+            <span class="num">{{ fmtTime(row.ts) }}</span>
           </template>
         </el-table-column>
 
@@ -152,16 +161,22 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
           </template>
         </el-table-column>
 
-        <el-table-column label="闸门" width="76">
+        <el-table-column label="闸门" width="86">
           <template #default="{ row }">
             <!-- 未通过不是故障，是系统按设计拒绝给结论；悬停能看到条数 -->
             <el-tooltip
               v-if="row.passed === false"
               :content="`结论被校验闸门拦下（${row.n_violations} 项）`"
             >
-              <span>⚠️ 拦下</span>
+              <span class="gate">
+                <Mark shape="cross" tone="cinnabar" />
+                拦下
+              </span>
             </el-tooltip>
-            <span v-else-if="row.passed">✅ 通过</span>
+            <span v-else-if="row.passed" class="gate">
+              <Mark shape="check" tone="ink" />
+              通过
+            </span>
             <span v-else>—</span>
           </template>
         </el-table-column>
@@ -172,7 +187,9 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
 
         <el-table-column label="耗时" width="70" align="right">
           <template #default="{ row }">
-            <span class="mono">{{ row.elapsed_s ? row.elapsed_s.toFixed(0) + 's' : '—' }}</span>
+            <span class="num">
+              {{ row.elapsed_s ? row.elapsed_s.toFixed(0) + 's' : '—' }}
+            </span>
           </template>
         </el-table-column>
 
@@ -185,7 +202,7 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
 
       <div v-if="total > size" class="pager">
         <el-pagination
-          layout="prev, pager, next, total"
+          layout="prev, pager, next, jumper, total"
           :total="total"
           :page-size="size"
           :current-page="page"
@@ -197,40 +214,33 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
 </template>
 
 <style scoped>
-.wrap {
+/*
+ * 本页只写"这一页特有"的样式。.page / .card / .hint / .num / .pager
+ * 都在 style.css 里统一定义。
+ */
+.head-row {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.card {
-  border-radius: 10px;
-}
-.right {
-  float: right;
-  display: flex;
-  gap: 8px;
   align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
 }
-.hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-left: 8px;
+.head-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
-.hint code {
-  background: var(--el-fill-color-light);
-  padding: 0 4px;
-  border-radius: 3px;
+.search {
+  width: 220px;
 }
 .table :deep(.el-table__row) {
   cursor: pointer;
 }
-.mono {
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-}
-.pager {
-  margin-top: 12px;
-  display: flex;
-  justify-content: flex-end;
+/* 闸门那一列：印记 + 文字 */
+.gate {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
 }
 </style>

@@ -43,73 +43,87 @@ const html = computed(() => md.render(props.source || ''))
 /*
  * 报告里有大量"｜ 法条 ｜ 要件 ｜"式的表格和长段落，
  * 排版目标是**像一份可以打印出来读的文书**，不是像网页。
+ *
+ * 层级沿用外壳里那套约定：区块标题 = 字号 + 一根墨线。
+ * 于是 h1（2px 墨线）→ h2（1px 细线）→ h3（无线的粗体）三级递降，
+ * 和页面卡片头部的处理是同一个语法。
  */
 .md {
-  line-height: 1.9;
-  font-size: 14.5px;
-  color: var(--el-text-color-primary);
+  line-height: var(--lh-read);
+  font-size: var(--fs-base);
+  color: var(--ink);
   word-break: break-word;
+  /* 阅读栏：一行约 40 个汉字。长文横跨 1100px 会读得很累，也没有文书的样。
+     居中而不是靠左 —— 靠左会在卡片右侧留一条刺眼的空白。 */
+  max-width: var(--read-w);
+  margin-inline: auto;
 }
 
 .md :deep(h1) {
-  font-size: 21px;
-  font-weight: 700;
-  margin: 0 0 14px;
-  padding-bottom: 10px;
-  border-bottom: 2px solid var(--el-color-primary);
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin: 0 0 var(--sp-4);
+  padding-bottom: var(--sp-2);
+  border-bottom: 2px solid var(--ink);
 }
 
 .md :deep(h2) {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-weight: 600;
-  margin: 26px 0 10px;
-  padding-left: 10px;
-  border-left: 3px solid var(--el-color-primary);
-  line-height: 1.4;
+  margin: var(--sp-5) 0 var(--sp-3);
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--rule);
+  line-height: 1.5;
 }
 
 .md :deep(h3) {
-  font-size: 15px;
+  font-size: var(--fs-md);
   font-weight: 600;
-  margin: 18px 0 8px;
-  color: var(--el-text-color-regular);
+  margin: var(--sp-4) 0 var(--sp-2);
+  color: var(--ink-2);
 }
 
 .md :deep(p) {
-  margin: 8px 0;
+  margin: var(--sp-2) 0;
+  /* 中文长段落两端对齐更像印刷文书 */
+  text-align: justify;
 }
 
 .md :deep(blockquote) {
-  margin: 10px 0;
-  padding: 10px 14px;
-  background: var(--el-fill-color-light);
-  border-left: 3px solid var(--el-color-info-light-3);
-  color: var(--el-text-color-regular);
-  border-radius: 0 4px 4px 0;
+  margin: var(--sp-3) 0;
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--wash);
+  border-left: 2px solid var(--rule-strong);
+  color: var(--ink-2);
+  border-radius: 0 var(--r-2) var(--r-2) 0;
 }
 
 .md :deep(blockquote p) {
-  margin: 4px 0;
+  margin: var(--sp-1) 0;
 }
 
 .md :deep(hr) {
   border: none;
-  border-top: 1px dashed var(--el-border-color);
-  margin: 22px 0;
+  border-top: 1px solid var(--rule);
+  margin: var(--sp-5) 0;
 }
 
-/* 表格：报告的要件表全靠它，横向可滚不要撑破页面 */
+/* 表格：报告的要件表全靠它。横向可滚不要撑破页面；
+   只画横线 —— 纸质表格靠横线分组，不靠网格 */
 .md :deep(table) {
   border-collapse: collapse;
   width: 100%;
-  margin: 12px 0;
-  font-size: 13.5px;
+  margin: var(--sp-3) 0;
+  font-size: var(--fs-sm);
   display: block;
   overflow-x: auto;
+  border-top: 1px solid var(--ink);
+  border-bottom: 1px solid var(--ink);
 }
 
 .md :deep(th) {
-  background: var(--el-fill-color);
+  background: var(--wash);
   font-weight: 600;
   text-align: left;
   white-space: nowrap;
@@ -117,42 +131,43 @@ const html = computed(() => md.render(props.source || ''))
 
 .md :deep(th),
 .md :deep(td) {
-  border: 1px solid var(--el-border-color-light);
-  padding: 7px 10px;
+  padding: 7px var(--sp-3);
   vertical-align: top;
   line-height: 1.7;
+  border-bottom: 1px solid var(--rule);
 }
 
-.md :deep(tr:nth-child(even) td) {
-  background: var(--el-fill-color-lighter);
+.md :deep(thead th) {
+  border-bottom: 1px solid var(--ink);
+}
+
+.md :deep(tbody tr:last-child td) {
+  border-bottom: none;
 }
 
 .md :deep(ul),
 .md :deep(ol) {
   padding-left: 22px;
-  margin: 8px 0;
+  margin: var(--sp-2) 0;
 }
 
 .md :deep(li) {
-  margin: 4px 0;
+  margin: var(--sp-1) 0;
 }
 
-.md :deep(code) {
-  background: var(--el-fill-color);
-  padding: 1px 5px;
-  border-radius: 3px;
-  font-size: 0.9em;
-}
+/* 行内 code 的样式由全局 style.css 统一给（改版前这里和另外三处
+   各写了一套填色 + padding，四套数值互不相同） */
 
 .md :deep(pre) {
-  background: var(--el-fill-color-light);
-  padding: 12px;
-  border-radius: 6px;
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  padding: var(--sp-3);
+  border-radius: var(--r-1);
   overflow-x: auto;
 }
 
 .md :deep(a) {
-  color: var(--el-color-primary);
+  color: var(--ink);
 }
 
 .md :deep(strong) {

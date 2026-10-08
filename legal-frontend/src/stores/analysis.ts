@@ -36,6 +36,12 @@ export const useAnalysisStore = defineStore('analysis', () => {
   const result = ref<AnalyseResult | null>(null)
   const rejected = ref<NotCoveredPayload | null>(null)
   const error = ref<string | null>(null)
+  /** 本次用的相关性门槛，来自后端的 retrieved/rejected 事件。
+   *  ★ 必须从后端拿，**不能在前端按模式写死** —— 原先 ConsultView 里写的是
+   *  `criminal ? 14 : civil ? 27`，而刑事门槛早就是 26.5 了（14 是 2026-09-23
+   *  那次标定前的值），于是刻度尺上的线一直画在错的位置上，还看不见。
+   *  门槛是**按语料标定**的，前端唯一能做的就是不复制这个数字。 */
+  const threshold = ref<number | null>(null)
   /** 错误码，来自网关/Python 的 `error` 字段（如 ANALYSIS_SERVICE_DOWN）。
    *  只留 message 的话，UI 分不清"分析服务没启动"和"网络抖动" —— 两者的
    *  处置完全不同（前者要去启 Python，后者重试就行）。 */
@@ -68,6 +74,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
     rejected.value = null
     error.value = null
     errorCode.value = null
+    threshold.value = null
     elapsedTick.value = 0
   }
 
@@ -93,6 +100,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
               break
             case 'retrieved':
               markBefore('retrieved')
+              threshold.value = e.data.threshold
               setStage(
                 'retrieved',
                 'done',
@@ -101,6 +109,8 @@ export const useAnalysisStore = defineStore('analysis', () => {
               break
             case 'rejected':
               rejected.value = e.data
+              // 被拒时也要记门槛 —— 刻度尺正是在"为什么被拒"这个场景下最有用
+              threshold.value = e.data.detail.threshold
               markBefore('retrieved')
               setStage('retrieved', 'done', `未过门槛（差 ${e.data.detail.gap} 分）`)
               break
@@ -145,7 +155,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
 
   return {
     query, mode, model, running, stages, elapsed, elapsedTick,
-    result, rejected, error, errorCode,
+    result, rejected, error, errorCode, threshold,
     run, reset,
   }
 })

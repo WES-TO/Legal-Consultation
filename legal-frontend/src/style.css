@@ -1,17 +1,79 @@
 /*
- * 全局基础样式。
+ * 全局样式 —— 应用设计 token + Element Plus 覆盖。
  *
  * ⚠️ Vite 模板自带的 style.css 里有一句
  *      #app { max-width: 1280px; margin: 0 auto; padding: 2rem; text-align: center; }
  *    那个居中 + 内边距会把 Element Plus 的布局整个挤歪，已经去掉。
- *    这里的唯一职责是"清零 + 定字体"，布局交给各页面的容器。
+ *
+ * 这里现在是**整个应用的设计基准**：先定义自己的 token（墨/纸/朱砂/尺度），
+ * 再把 Element Plus 的变量接到这些 token 上。各页面只消费 token，不写死色值。
+ * 顺序很重要：main.ts 里本文件在 element-plus/dist/index.css **之后**加载，
+ * 所以 :root 上的同名变量能覆盖 Element 的默认值，不需要 !important。
+ *
+ * 视觉方向「卷宗纸本」：纸白、墨黑、细线、无阴影、几乎没有动效。
+ * 唯一的强调色是朱砂红，**只用于否定与风险**（不成立 / 未过门槛 / 拒答 / 出错）。
+ * 「满足」「引用」一律用墨色 —— 绿红对照会让屏幕到处是颜色，
+ * 读者反而分不清哪个颜色才值得停下来看。
  */
 
+/* ═══════════════════════════════════════════════════════════
+   一、应用自己的 token
+   ═══════════════════════════════════════════════════════════ */
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+  /* ── 色 ─────────────────────────────────────────────
+     paper 是冷纸白（#F7F7F4），不是暖奶油色 —— 奶油底 + 衬线 + 陶土色
+     是当下 AI 生成设计的三种默认长相之一，刻意避开。 */
+  --ink: #16181a; /* 正文、标题、按钮、顶栏 */
+  --ink-2: #33383c; /* 次要正文 */
+  --ink-3: #5f666b; /* hint / 元信息（对 paper ≈5.4:1，达 AA） */
+  --ink-4: #8a9095; /* 仅占位符，非正文 */
+  --ink-5: #a9aeb2; /* 仅禁用态 */
+  --paper: #f7f7f4; /* 页面底 */
+  --surface: #ffffff; /* 卡片 / 输入面 */
+  --wash: #efefe9; /* 表头、次级块 */
+  --rule: #dfdfd8; /* 分隔线、边框 */
+  --rule-strong: #c6c6bd; /* 需要更明确的界线时 */
+  --cinnabar: #a8322d; /* ★ 唯一强调色：只用于否定与风险 */
+  --cinnabar-wash: #f4e7e6; /* 朱砂的极淡底，谨慎使用 */
+
+  /* ── 字体 ───────────────────────────────────────────
+     纯系统字体栈：中文 webfont 动辄几 MB，且 Google Fonts 在国内不可达。
+     气质靠版式、字重、编号和细线做，不靠奇字体。 */
+  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
-  line-height: 1.6;
-  font-size: 14px;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
+
+  /* ── 字号阶梯（改版前是 12/13/13.5/14/14.5/15/16/17/21 随手写） ── */
+  --fs-xs: 12px; /* hint、元信息 */
+  --fs-sm: 13px; /* 表格正文、法条原文 */
+  --fs-base: 14px; /* 正文 */
+  --fs-md: 15px; /* 强调正文（结论） */
+  --fs-lg: 17px; /* 区块标题 */
+  --fs-xl: 21px; /* 文书 h1 */
+
+  --lh-base: 1.7;
+  --lh-read: 1.9; /* 文书视图，长文阅读 */
+
+  /* ── 间距 ── */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 32px;
+
+  /* ── 圆角：收到 2–3px。纸页感来自细线和留白，不来自圆润和阴影 ── */
+  --r-1: 2px; /* chip、code */
+  --r-2: 3px; /* 卡片、输入 */
+
+  /* ── 宽度 ── */
+  --shell-w: 1120px; /* 外壳 */
+  --read-w: 820px; /* 文书视图的阅读栏：长文一行约 40 个汉字更好读 */
+
+  font-family: var(--font-ui);
+  line-height: var(--lh-base);
+  font-size: var(--fs-base);
+  color: var(--ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
@@ -33,12 +95,435 @@ body,
 }
 
 body {
-  background: var(--el-bg-color-page);
-  color: var(--el-text-color-primary);
+  background: var(--paper);
+  color: var(--ink);
 }
 
-/* 报告里有大量表格行，等宽数字更好读 */
 code,
 pre {
-  font-family: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
+  font-family: var(--font-mono);
+}
+
+/* 行内 code 统一样式（改版前有 4 种写法：两种填色 token × 三种 padding） */
+code {
+  background: var(--wash);
+  padding: 1px 4px;
+  border-radius: var(--r-1);
+  font-size: 0.92em;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+}
+
+::selection {
+  background: #d8d8d0;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   二、Element Plus 变量覆盖
+   ⚠️ 必须连同**全部派生色阶**一起覆盖（light-3/5/7/8/9、dark-2）。
+     Element 的 hover / disabled / 边框 / 浅底全是这些算出来的，
+     只改 --el-color-primary 是经典翻车点：主色变墨了，一 hover 又蓝回去。
+   ═══════════════════════════════════════════════════════════ */
+:root {
+  /* ── 主色 = 墨（按钮、焦点、链接、选中态） ── */
+  --el-color-primary: var(--ink);
+  --el-color-primary-light-3: #4a4f53;
+  --el-color-primary-light-5: #6e7377;
+  --el-color-primary-light-7: #9a9ea1;
+  --el-color-primary-light-8: #b8bbbd;
+  --el-color-primary-light-9: #e8e8e4;
+  --el-color-primary-dark-2: #000000;
+
+  /* ── success = 墨。
+     刻意**不用绿**：「引用」「满足」不是"好消息"，不需要颜色；
+     颜色留给真正的否定。绿红对照一泛滥，红就不值钱了。 ── */
+  --el-color-success: var(--ink);
+  --el-color-success-light-3: #4a4f53;
+  --el-color-success-light-5: #6e7377;
+  --el-color-success-light-7: #9a9ea1;
+  --el-color-success-light-8: #b8bbbd;
+  --el-color-success-light-9: #e8e8e4;
+  --el-color-success-dark-2: #000000;
+
+  /* ── danger = 朱砂（不成立、未过门槛、出错） ── */
+  --el-color-danger: var(--cinnabar);
+  --el-color-danger-light-3: #bc5a55;
+  --el-color-danger-light-5: #cb7f7b;
+  --el-color-danger-light-7: #ddafac;
+  --el-color-danger-light-8: #e6c3c1;
+  --el-color-danger-light-9: var(--cinnabar-wash);
+  --el-color-danger-dark-2: #862823;
+  --el-color-error: var(--cinnabar);
+  --el-color-error-light-3: #bc5a55;
+  --el-color-error-light-5: #cb7f7b;
+  --el-color-error-light-7: #ddafac;
+  --el-color-error-light-8: #e6c3c1;
+  --el-color-error-light-9: var(--cinnabar-wash);
+  --el-color-error-dark-2: #862823;
+
+  /* ── warning 也收敛成朱砂：本应用的 warning 只有两类 ——
+     「闸门未通过」和「推导出的罪名」，两个都是"别全信 / 要留心"，
+     与 danger 同义。三色（墨／朱砂／灰）足够表达全部语义。 ── */
+  --el-color-warning: var(--cinnabar);
+  --el-color-warning-light-3: #bc5a55;
+  --el-color-warning-light-5: #cb7f7b;
+  --el-color-warning-light-7: #ddafac;
+  --el-color-warning-light-8: #e6c3c1;
+  --el-color-warning-light-9: var(--cinnabar-wash);
+  --el-color-warning-dark-2: #862823;
+
+  /* ── info = 灰 ── */
+  --el-color-info: var(--ink-3);
+  --el-color-info-light-3: #7f8589;
+  --el-color-info-light-5: #9fa4a7;
+  --el-color-info-light-7: #bfc2c4;
+  --el-color-info-light-8: #cfd2d3;
+  --el-color-info-light-9: #e9eaea;
+  --el-color-info-dark-2: #4c5257;
+
+  /* ── 文本 ── */
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-2);
+  --el-text-color-secondary: var(--ink-3);
+  --el-text-color-placeholder: var(--ink-4);
+  --el-text-color-disabled: var(--ink-5);
+  --el-color-white: #ffffff;
+  --el-color-black: var(--ink);
+
+  /* ── 边框 ── */
+  --el-border-color-darker: #b4b4ab;
+  --el-border-color-dark: var(--rule-strong);
+  --el-border-color: #d5d5cc;
+  --el-border-color-light: var(--rule);
+  --el-border-color-lighter: #e7e7e1;
+  --el-border-color-extra-light: #f0f0eb;
+  /* 不设的话默认取 --el-text-color-disabled，比静息态更浅，hover 反而看不出变化 */
+  --el-border-color-hover: var(--rule-strong);
+
+  /* ── 填充（表头底、code 底、hover 底） ── */
+  --el-fill-color: var(--wash);
+  --el-fill-color-light: #f4f4f0;
+  --el-fill-color-lighter: #f8f8f5;
+  --el-fill-color-extra-light: #fafaf8;
+  --el-fill-color-dark: #e8e8e2;
+  --el-fill-color-darker: #e2e2db;
+  --el-fill-color-blank: var(--surface);
+
+  /* ── 背景 ── */
+  --el-bg-color: var(--surface);
+  --el-bg-color-page: var(--paper);
+  --el-bg-color-overlay: var(--surface);
+
+  --el-disabled-bg-color: #f4f4f0;
+  --el-disabled-text-color: var(--ink-5);
+  --el-disabled-border-color: #e7e7e1;
+
+  /* el-empty 的插画只认这一个开关（它的 --el-empty-fill-color-1…9 是写死的十六进制） */
+  --el-svg-monochrome-grey: var(--rule);
+
+  --el-mask-color: rgba(247, 247, 244, 0.72);
+  --el-mask-color-extra-light: rgba(247, 247, 244, 0.32);
+
+  /* ── 形状与字体 ── */
+  --el-border-radius-base: var(--r-2);
+  --el-border-radius-small: var(--r-1);
+  --el-font-family: var(--font-ui);
+  --el-font-size-base: var(--fs-base);
+
+  /* ── 动效：E-Ink 式的"几乎不动"。切换用锐利过渡，不用渐显 ── */
+  --el-transition-duration: 120ms;
+  --el-transition-duration-fast: 80ms;
+
+  /* ── 阴影：只留给浮层（下拉、气泡）。卡片一律无边无影 ── */
+  --el-box-shadow: 0 2px 8px rgba(22, 24, 26, 0.1);
+  --el-box-shadow-light: 0 1px 4px rgba(22, 24, 26, 0.08);
+  --el-box-shadow-lighter: 0 1px 2px rgba(22, 24, 26, 0.06);
+  --el-box-shadow-dark: 0 4px 12px rgba(22, 24, 26, 0.14);
+
+  /* ⚠️ 组件级变量（--el-card-* / --el-table-* / --el-alert-* / --el-input-* /
+     --el-tag-* / --el-button-* / --el-collapse-* / --el-descriptions-* …）
+     **不能写在这里**。Element Plus 把它们声明在组件自己的类规则里
+     （`.el-card { --el-card-padding: 20px }`），
+     而"声明在元素自身"优先于"从 :root 继承" —— 写在这里是死代码，
+     看起来改了其实一点没生效。见下面第三节的组件规则。 */
+}
+
+/* ═══════════════════════════════════════════════════════════
+   三、组件内部结构覆盖
+   变量覆盖不到的地方（内部类名写死的背景、描边、阴影）在这里补。
+   这些是全局规则：scoped 块里的同名类会因属性选择器而优先，所以
+   各页面里重复定义的 .card / .hint 等**必须删掉**，否则会盖住这里。
+   ═══════════════════════════════════════════════════════════ */
+
+/* ── 卡片：一张纸，不是一块浮起来的板 ── */
+.el-card {
+  /* 这两个必须声明在 .el-card 上：EP 在 `.el-card{}` 里已经声明过同名变量，
+     写 :root 会被组件自身的声明压掉（卡头/卡身内边距对不齐就是这么来的） */
+  --el-card-border-radius: var(--r-2);
+  --el-card-padding: 16px 18px;
+  box-shadow: none;
+  border-color: var(--rule);
+  transition: none;
+}
+.el-card__header {
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--rule);
+}
+/* 区块标题：编号用等宽，标题用 17px，与正文拉开层级 */
+.el-card__header b {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* ── 表格：细横线，无竖线，表头是淡墨底 ── */
+.el-table {
+  /* 同样必须声明在组件选择器上，不能写 :root */
+  --el-table-border-color: var(--rule);
+  --el-table-header-bg-color: var(--wash);
+  --el-table-row-hover-bg-color: var(--wash);
+  --el-table-current-row-bg-color: var(--wash);
+  --el-table-tr-bg-color: var(--surface);
+}
+.el-table th.el-table__cell {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+/* EP 给 .cell 写死了 line-height: 23px，会和全站的 1.7 行高打架 */
+.el-table .cell {
+  line-height: 1.6;
+}
+/* el-table 会在每个单元格右侧画线（.el-table--border .el-table__cell）。
+   纸质表格只需要横线分组，竖线全去掉。
+   选择器写到 (0,3,0) 而不是靠加载顺序去和 EP 的 (0,2,0) 打平 —— 打平就有风险。 */
+.el-table.el-table--border .el-table__cell {
+  border-right: none;
+}
+.el-table--border {
+  border-color: var(--rule);
+}
+
+/* ── 输入：聚焦是墨色细线，不是蓝色光晕 ──
+   ⚠️ 输入框的"框"是 inset 的 box-shadow，不是 border —— 覆盖 border-color 没用。
+   ⚠️ .el-select__wrapper 也要一起写：它读的是 --el-input-border-color，
+      不跟着 .el-input__wrapper 走，不然选择框和文本框并排时描边深浅不一样。
+
+   ⚠️ 静息描边**不能用 --rule**（#DFDFD8 对白底只有 1.25:1）：
+      WCAG 要求控件的视觉边界至少 3:1，否则低视力用户看不见输入框在哪。
+      文本框是白底放在白卡片上，这条线就是它唯一的边界，必须能看见。
+      （Element 默认值 #dcdfe6 也是 1.3:1，等于一直没达标。）
+      梯度：静息 --ink-4 (3.2:1) → hover --ink-3 (5.8:1) → 聚焦 --ink。 */
+.el-input__wrapper,
+.el-textarea__inner,
+.el-select__wrapper {
+  box-shadow: 0 0 0 1px var(--ink-4) inset;
+  border-radius: var(--r-2);
+}
+.el-textarea__inner:hover,
+.el-input__wrapper:hover,
+.el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--ink-3) inset;
+}
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus,
+.el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--ink) inset;
+}
+
+/* ── 标签：方正的印记，不是圆润胶囊 ── */
+.el-tag {
+  border-radius: var(--r-1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 描述列表：表头列用淡墨底（同样得声明在组件上） ── */
+.el-descriptions {
+  --el-descriptions-item-bordered-label-background: var(--wash);
+}
+/* el-descriptions 是个固定列数的真表格：窄屏塞不下时会**顶破整个页面**
+   （整页横向滚动），而不是自己滚动。让它在自己区域内滚。 */
+.el-descriptions__body {
+  overflow-x: auto;
+}
+
+/* ── 折叠面板：底色透明，只留那根线 ── */
+.el-collapse {
+  --el-collapse-header-bg-color: transparent;
+  --el-collapse-content-bg-color: transparent;
+  --el-collapse-header-height: 40px;
+}
+
+/* ── 提示条：做成"页边批注" —— 方角 + 一道色条，和页脚尾注同一语法 ──
+   比 EP 默认的浅色圆角卡片更贴纸本气质，也让告警条的色条成为
+   "哪一类信息"的稳定标识。 */
+.el-alert {
+  --el-alert-padding: 12px 14px;
+  border-radius: 0;
+  border-left: 3px solid var(--el-alert-accent, var(--ink));
+}
+.el-alert--warning,
+.el-alert--error {
+  --el-alert-accent: var(--cinnabar);
+}
+.el-alert--info {
+  --el-alert-accent: var(--ink-3);
+}
+.el-alert--success {
+  --el-alert-accent: var(--ink);
+}
+
+/* ── 浮层：细线 + 极小圆角（EP 的 4px 是写死的，只有这一个变量能改） ── */
+.el-popper {
+  --el-popper-border-radius: var(--r-1);
+}
+
+/* ── 按钮 ── */
+/* EP 写死了 .el-button + .el-button { margin-left: 12px }，
+   和 flex 行的 gap 叠在一起变成 20px，标题旁的按钮组因此过松 */
+.head-tools .el-button + .el-button {
+  margin-left: 0;
+}
+/* 主按钮禁用态：EP 默认是浅墨底 + 白字（对比度约 2.3:1，读不清） */
+.el-button--primary.is-disabled,
+.el-button--primary.is-disabled:hover {
+  background-color: var(--paper);
+  border-color: var(--rule);
+  color: var(--ink-4);
+}
+
+/* ── 分页：等宽数字。当前页是一根墨色下划线，不是一块填充 ──
+   两个页面都没传 background 属性，所以 EP 的 .is-background 分支永远不存在；
+   而它默认让「当前页」和「hover」同一个颜色，只靠字重区分 —— 补一根下划线。 */
+.el-pagination {
+  font-variant-numeric: tabular-nums;
+}
+.el-pager li.is-active {
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: inset 0 -2px 0 0 var(--ink);
+}
+
+.el-empty__description p {
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+/* ── 键盘可达性：焦点环必须看得见（这是质量下限，不是装饰） ── */
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.el-input__wrapper:focus-within,
+.el-textarea__inner:focus-visible {
+  outline: none;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   四、全应用共享的类
+   改版前 .hint / .card / .pager 在 5–6 个文件里各复制了一份，
+   且数值互不相同（margin-left 6px vs 8px、圆角有 10px 和没有）。
+   统一收在这里，各页面只引用、不重定义。
+   ═══════════════════════════════════════════════════════════ */
+
+/* 页面主列：统一纵向节奏（改版前 4 个页面 gap 14px，法条库页靠 margin） */
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+/* 次要说明文字 */
+.hint {
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+}
+
+/* 数字：一律等宽 + 定宽数字。耗时、tok/s、检索分数、门槛、条文编号
+   —— 这是"可核对的仪器"质感的来源，也让竖向数字能对齐。 */
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 小印记的统一几何：法条卡的「引用」、外壳的「免责」，以及所有 el-tag--small。
+   改版前这三种"小方块"各有一套 padding / 字号，凑在一个卡片头里就很毛糙。 */
+.chip {
+  display: inline-block;
+  font-size: var(--fs-xs);
+  line-height: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  color: var(--ink);
+  vertical-align: 1px;
+}
+.el-tag--small {
+  font-size: var(--fs-xs);
+  padding: 0 5px;
+  border-radius: var(--r-1);
+}
+
+/* 分页统一右对齐（改版前历史页右对齐、法条库页居中） */
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--sp-3);
+}
+
+/* 细线分隔 */
+.rule {
+  border: none;
+  border-top: 1px solid var(--rule);
+  margin: var(--sp-3) 0;
+}
+
+/* 区块标题：编号 + 标题 + 说明，底部一根墨线。
+   「一、二、三」不是装饰 —— 报告的推理顺序本身就是大前提→小前提→要件→
+   争议→结论，编号携带真实信息，所以保留并强化。 */
+.sec {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   五、动效与打印
+   ═══════════════════════════════════════════════════════════ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 这个应用的产物本来就是要打印出来读的文书，顺手把打印态做干净 */
+@media print {
+  body {
+    background: #ffffff;
+  }
+  .app-header,
+  .app-footer,
+  .no-print {
+    display: none !important;
+  }
+  .app-main {
+    max-width: none;
+    padding: 0;
+  }
+  .el-card {
+    border: none;
+    break-inside: avoid;
+  }
+  .el-card__header {
+    border-bottom-color: #999;
+  }
 }

@@ -37,11 +37,13 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="wrap">
+  <div class="page">
     <el-card shadow="never" class="card">
       <template #header>
-        <b>系统状态</b>
-        <el-button class="right" size="small" @click="load">刷新</el-button>
+        <div class="head-row">
+          <b>系统状态</b>
+          <el-button class="refresh" size="small" @click="load">刷新</el-button>
+        </div>
       </template>
 
       <el-alert v-if="err" type="error" :closable="false" show-icon>
@@ -70,8 +72,11 @@ onMounted(load)
       </el-alert>
 
       <template v-else-if="analysis">
-        <el-descriptions :column="2" border>
+        <!-- 补上 size="small"：其余页面的 el-descriptions 都是 small，
+             只有这里漏了，同一应用里出现两种单元格内边距 -->
+        <el-descriptions :column="2" border size="small">
           <el-descriptions-item label="分析服务">
+            <!-- success 现在是墨色、"异常"才是朱砂：正常态不需要颜色 -->
             <el-tag :type="analysis.ok ? 'success' : 'danger'" size="small">
               {{ analysis.ok ? '正常' : '异常' }}
             </el-tag>
@@ -81,19 +86,25 @@ onMounted(load)
               {{ ollama.ok ? '正常' : '连不上' }}
             </el-tag>
             <span v-else class="hint">未知</span>
-            <span class="hint">{{ ollama?.host }}</span>
+            <span class="hint num">{{ ollama?.host }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="默认模型">{{ analysis.model || '—' }}</el-descriptions-item>
           <el-descriptions-item label="单次生成上限">
-            {{ analysis.num_predict ?? '—' }} token
+            <span class="num">{{ analysis.num_predict ?? '—' }}</span> token
           </el-descriptions-item>
-        </el-descriptions>
-
         <h4>法条库</h4>
         <el-table :data="norms" size="small" border>
           <el-table-column prop="k" label="模式" width="120" />
-          <el-table-column prop="count" label="条文数" width="120" />
-          <el-table-column prop="threshold" label="相关性门槛" width="140" />
+          <el-table-column label="条文数" width="120">
+            <template #default="{ row }">
+              <span class="num">{{ row.count }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="相关性门槛" width="140">
+            <template #default="{ row }">
+              <span class="num">{{ row.threshold }}</span>
+            </template>
+          </el-table-column>
           <el-table-column label="说明">
             <template #default="{ row }">
               <span class="hint">
@@ -129,35 +140,28 @@ onMounted(load)
 </template>
 
 <style scoped>
-.wrap {
+.head-row {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
+  align-items: center;
+  gap: var(--sp-2);
 }
-.card {
-  border-radius: 10px;
-}
-.right {
-  float: right;
-}
-.hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-left: 6px;
+/* 刷新按钮推到最右（这一页没有按钮组，所以直接给按钮，不用包一层） */
+.refresh {
+  margin-left: auto;
 }
 .mt {
-  margin-top: 12px;
+  margin-top: var(--sp-3);
 }
 .mtag {
-  margin: 0 6px 6px 0;
+  margin: 0 var(--sp-1) var(--sp-1) 0;
 }
+/* 二级小标题：字号 + 一根细线，和页面里其他标题是同一套语法 */
 h4 {
-  margin: 18px 0 8px;
-  font-size: 14px;
-}
-code {
-  background: var(--el-fill-color-light);
-  padding: 1px 4px;
-  border-radius: 3px;
+  margin: var(--sp-5) 0 var(--sp-2);
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-base);
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 </style>

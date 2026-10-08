@@ -77,18 +77,22 @@ function download() {
 </script>
 
 <template>
-  <div class="wrap">
+  <div class="page">
     <el-card v-loading="loading" shadow="never" class="card">
       <template #header>
-        <b>报告详情</b>
-        <span v-if="archive" class="hint">存档：{{ archive }}</span>
-        <div class="right">
-          <el-radio-group v-model="view" size="small">
-            <el-radio-button value="rendered">渲染</el-radio-button>
-            <el-radio-button value="raw">Markdown 源码</el-radio-button>
-          </el-radio-group>
-          <el-button size="small" :disabled="!markdown" @click="copy">复制</el-button>
-          <el-button size="small" :disabled="!markdown" @click="download">下载 .md</el-button>
+        <div class="head-row">
+          <b>报告详情</b>
+          <span v-if="archive" class="hint">
+            存档：<span class="num">{{ archive }}</span>
+          </span>
+          <div class="head-tools">
+            <el-radio-group v-model="view" size="small">
+              <el-radio-button value="rendered">渲染</el-radio-button>
+              <el-radio-button value="raw">Markdown 源码</el-radio-button>
+            </el-radio-group>
+            <el-button size="small" :disabled="!markdown" @click="copy">复制</el-button>
+            <el-button size="small" :disabled="!markdown" @click="download">下载 .md</el-button>
+          </div>
         </div>
       </template>
 
@@ -107,39 +111,36 @@ function download() {
       />
     </el-card>
 
-    <el-card v-if="name" shadow="never" class="card back">
+    <el-card v-if="name" shadow="never" class="card no-print">
       <router-link to="/history">← 返回历史记录</router-link>
     </el-card>
   </div>
 </template>
 
 <style scoped>
-.wrap {
+.head-row {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.card {
-  border-radius: 10px;
-}
-.right {
-  float: right;
-  display: flex;
-  gap: 8px;
   align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
 }
-.hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin-left: 8px;
+.head-tools {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
+/* 源码视图：等宽的原始文本，框起来当"原件"看 */
 .raw {
   white-space: pre-wrap;
-  font-size: 12px;
+  font-size: var(--fs-xs);
   line-height: 1.75;
   margin: 0;
-}
-.back {
-  font-size: 13px;
+  padding: var(--sp-3);
+  background: var(--wash);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-1);
+  max-height: 70vh;
+  overflow: auto;
 }
 </style>

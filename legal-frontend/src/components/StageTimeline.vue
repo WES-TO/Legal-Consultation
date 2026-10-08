@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Mark, { type MarkShape, type MarkTone } from '@/components/Mark.vue'
 import type { Stage } from '@/stores/analysis'
 
 defineProps<{
@@ -8,82 +9,120 @@ defineProps<{
   running?: boolean
 }>()
 
-const ICON: Record<Stage['state'], string> = {
-  pending: '○',
-  active: '◐',
-  done: '●',
-  fail: '▲',
-}
-const COLOR: Record<Stage['state'], string> = {
-  pending: 'var(--el-text-color-placeholder)',
-  active: 'var(--el-color-primary)',
-  done: 'var(--el-color-success)',
-  fail: 'var(--el-color-danger)',
+/**
+ * 阶段状态 → 印记。与要件判定的三态**共用同一套标记语汇**
+ * （勾=成立/完成，叉=失败，空心圈=未开始，半实心=进行中）：
+ * 整个应用只有一套"状况怎么说"的视觉语言，读者学一次就够。
+ */
+const MARK: Record<Stage['state'], { shape: MarkShape; tone: MarkTone }> = {
+  pending: { shape: 'ring', tone: 'rule' },
+  active: { shape: 'half', tone: 'ink' },
+  done: { shape: 'check', tone: 'ink' },
+  fail: { shape: 'cross', tone: 'cinnabar' },
 }
 </script>
 
 <template>
-  <div class="timeline">
-    <div
-      v-for="(s, i) in stages"
+  <!-- 这确实是一个有先后顺序的流程，所以用 ol：顺序是内容的一部分 -->
+  <ol class="timeline">
+    <li
+      v-for="s in stages"
       :key="s.key"
       class="row"
       :class="{ active: s.state === 'active' }"
     >
-      <span class="icon" :style="{ color: COLOR[s.state] }">{{ ICON[s.state] }}</span>
-      <span class="label" :style="{ color: s.state === 'pending' ? COLOR.pending : 'inherit' }">
-        {{ s.label }}
+      <span class="mark-cell">
+        <span
+          v-if="stages.length > 1"
+          class="stem"
+          :class="{ done: s.state === 'done' }"
+        />
+        <Mark
+          class="mark"
+          :shape="MARK[s.state].shape"
+          :tone="MARK[s.state].tone"
+        />
       </span>
+
+      <span class="label" :class="{ dim: s.state === 'pending' }">{{ s.label }}</span>
       <span v-if="s.detail" class="detail">{{ s.detail }}</span>
+
       <!-- 模型那一格要跑几十秒，必须给个跳动的秒数，否则用户以为卡死了 -->
       <span
         v-if="s.key === 'generating' && s.state === 'active' && running"
-        class="timer"
+        class="timer num"
       >
-        ⏱ {{ elapsed }}s
+        {{ elapsed }}s
       </span>
-      <span
-        v-if="i < stages.length - 1"
-        class="link"
-        :class="{ on: s.state === 'done' }"
-      />
-    </div>
-  </div>
+    </li>
+  </ol>
 </template>
 
 <style scoped>
 .timeline {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 13px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--fs-sm);
 }
+/* gap 为 0、靠 padding 撑开：这样相邻两行的连接线能接上 */
 .row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 14px auto 1fr auto;
   align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  border-radius: 6px;
-  position: relative;
+  column-gap: var(--sp-2);
+  padding: 6px 10px;
+  border-radius: var(--r-2);
 }
 .row.active {
   background: var(--el-color-primary-light-9);
 }
-.icon {
-  width: 14px;
-  text-align: center;
-  font-size: 11px;
+.mark-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-height: 20px;
+  background: inherit;
+}
+/* 连接线贯穿整行；首尾各截掉一半，形成一条干净的流程线 */
+.stem {
+  position: absolute;
+  left: 50%;
+  top: -6px;
+  bottom: -6px;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--rule);
+}
+.row:first-child .stem {
+  top: 50%;
+}
+.row:last-child .stem {
+  bottom: 50%;
+}
+.stem.done {
+  background: var(--rule-strong);
+}
+/* 印记自身带背景色，把身后的连接线遮住（SVG 是透明的，必须显式遮） */
+.mark {
+  position: relative;
+  background: inherit;
 }
 .label {
   min-width: 104px;
 }
+.label.dim {
+  color: var(--ink-4);
+}
 .detail {
-  color: var(--el-text-color-secondary);
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
 }
 .timer {
-  color: var(--el-color-primary);
-  font-variant-numeric: tabular-nums;
   margin-left: auto;
+  color: var(--ink);
   font-weight: 600;
 }
 </style>

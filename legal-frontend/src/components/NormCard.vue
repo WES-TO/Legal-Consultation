@@ -1,21 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import ScoreRuler from '@/components/ScoreRuler.vue'
 import type { Norm } from '@/api/types'
 
 const props = defineProps<{
   norm: Norm
-  /** 门槛值。传了就显示"分数 / 门槛"的对比条 */
+  /** 门槛值。传了就显示"分数 / 门槛"的对比尺 */
   threshold?: number
   /** 是否被模型引用（报告里"大前提"那一节的文章） */
   cited?: boolean
 }>()
 
-/** 分数条宽度：以门槛的 2 倍为满格，这样"刚过线"和"远超"一眼能分清 */
-const barWidth = computed(() => {
-  if (props.norm.score == null || !props.threshold) return 0
-  return Math.min(100, Math.round((props.norm.score / (props.threshold * 2)) * 100))
-})
 const overLine = computed(
   () => props.threshold != null && (props.norm.score ?? 0) >= props.threshold,
 )
@@ -24,25 +20,23 @@ const overLine = computed(
 <template>
   <div class="norm" :class="{ cited }">
     <div class="head">
-      <el-tag v-if="cited" type="success" size="small" effect="dark">引用</el-tag>
       <span class="title">《{{ norm.short }}》{{ norm.no }}</span>
-      <el-tag v-if="norm.charge" size="small" type="warning" effect="plain">
+      <!-- 「引用」是被采用，不是"好消息"，所以用墨色不用绿色 -->
+      <span v-if="cited" class="chip cited-mark">引用</span>
+      <el-tag v-if="norm.charge" size="small" type="warning" effect="dark">
         {{ norm.charge }}
       </el-tag>
-      <span class="id">{{ norm.id }}</span>
-      <span v-if="norm.score != null" class="score" :class="{ over: overLine }">
+      <span class="id num">{{ norm.id }}</span>
+      <span
+        v-if="norm.score != null"
+        class="score num"
+        :class="{ under: threshold != null && !overLine }"
+      >
         {{ norm.score }}
       </span>
     </div>
 
-    <el-progress
-      v-if="norm.score != null && threshold"
-      :percentage="barWidth"
-      :stroke-width="4"
-      :show-text="false"
-      :status="overLine ? 'success' : 'exception'"
-      class="bar"
-    />
+    <ScoreRuler :score="norm.score ?? null" :threshold="threshold ?? null" />
 
     <!--
       ★ 法条原文由后端注入并逐字返回，前端**只渲染、不生成**。
@@ -60,52 +54,50 @@ const overLine = computed(
 
 <style scoped>
 .norm {
-  border: 1px solid var(--el-border-color-light);
-  border-radius: 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
   padding: 10px 12px;
-  margin-bottom: 8px;
-  background: var(--el-bg-color);
+  margin-bottom: var(--sp-2);
+  background: var(--surface);
 }
+/* 被引用的条文在左边压一道墨线（卷宗里"这条被采用了"的旁注） */
 .norm.cited {
-  border-color: var(--el-color-success-light-5);
-  background: var(--el-color-success-light-9);
+  border-left: 2px solid var(--ink);
 }
 .head {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: var(--sp-2);
   flex-wrap: wrap;
 }
 .title {
   font-weight: 600;
 }
+.cited-mark {
+  background: var(--wash);
+}
 .id {
-  color: var(--el-text-color-placeholder);
-  font-size: 12px;
-  font-family: ui-monospace, monospace;
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
 }
 .score {
   margin-left: auto;
-  font-variant-numeric: tabular-nums;
   font-weight: 600;
-  color: var(--el-color-danger);
 }
-.score.over {
-  color: var(--el-color-success);
-}
-.bar {
-  margin: 6px 0 2px;
+/* 未过门槛才是风险，才用朱砂 */
+.score.under {
+  color: var(--cinnabar);
 }
 .text {
-  margin: 8px 0 0;
+  margin: var(--sp-2) 0 0;
   line-height: 1.75;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
 }
 .tags {
-  margin-top: 8px;
+  margin-top: var(--sp-2);
   display: flex;
-  gap: 4px;
+  gap: var(--sp-1);
   flex-wrap: wrap;
 }
 </style>
