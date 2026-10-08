@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import Mark, { type MarkShape, type MarkTone } from '@/components/Mark.vue'
 import MarkdownView from '@/components/MarkdownView.vue'
@@ -7,9 +7,39 @@ import NormCard from '@/components/NormCard.vue'
 import ScoreRuler from '@/components/ScoreRuler.vue'
 import StageTimeline from '@/components/StageTimeline.vue'
 import { useAnalysisStore } from '@/stores/analysis'
-import type { Met } from '@/api/types'
+import { listModels } from '@/api/client'
+import type { Met, ModelInfo, ModelsResult } from '@/api/types'
 
 const store = useAnalysisStore()
+
+/**
+ * 模型清单。**从后端拉，不在前端写死**（原来这里硬编码了默认/7b/3b 三项）。
+ *
+ * 拉不到（没登录、网关没起）时保持为 null —— 下拉里就只剩"默认模型"这一项，
+ * 而不是显示一堆可能跑不了的名字。**宁可少给选项，不要给假的选项**：
+ * 选了跑不了的模型，用户的体验是"点了没反应"，看不出是这个原因。
+ */
+const catalog = ref<ModelsResult | null>(null)
+
+onMounted(async () => {
+  try {
+    catalog.value = await listModels()
+  } catch {
+    /* 目录拿不到不影响分析：`store.model` 留空串 = 用服务端默认 */
+  }
+})
+
+/**
+ * 下拉里的一行。本地那几项补上实测秒数 —— 后端给的 `local_per_request_s`
+ * 是审计里 elapsed_s 的中位数，比任何写死的数字都准。
+ */
+function optionLabel(m: ModelInfo): string {
+  if (m.provider === 'ollama') {
+    const s = catalog.value?.local_per_request_s
+    return s ? `本地 ${m.model}（免费 · 约 ${s} 秒 · 需排队）` : `本地 ${m.model}（免费 · 需排队）`
+  }
+  return m.label
+}
 
 /**
  * 结果有两种读法，默认给**文书视图**。
@@ -96,9 +126,25 @@ function pick(q: string) {
           placeholder="默认模型"
           aria-label="模型"
         >
-          <el-option label="默认模型" value="" />
-          <el-option label="qwen2.5:7b-instruct" value="qwen2.5:7b-instruct" />
-          <el-option label="qwen2.5:3b-instruct（快一倍，准确率低）" value="qwen2.5:3b-instruct" />
+          <el-option label="默认模型（服务端决定）" value="" />
+          <!--
+            ★ 不可用的模型**显示成禁用**而不是从列表里消失 —— 见《方案》§9.10 第一条：
+              "选它给出明确提示而非报错"。消失的话，用户会以为系统没有这个能力；
+              灰着并写明原因，他才知道"要去找管理员配 key"。
+            ★ 每一项都写明代价（免费/计费、快/慢、要不要排队），
+              这是 §8.2③「用户知情才叫选择」——选之前就该知道自己在选什么。
+          -->
+          <el-option
+            v-for="m in catalog?.models ?? []"
+            :key="m.id"
+            :label="optionLabel(m)"
+            :value="m.id"
+            :disabled="!m.available"
+          >
+            <span class="opt-main">{{ optionLabel(m) }}</span>
+            <span v-if="!m.available" class="opt-off">不可用：{{ m.unavailable_reason }}</span>
+            <span v-else-if="m.note" class="opt-note">{{ m.note }}</span>
+          </el-option>
         </el-select>
         <el-button type="primary" :loading="store.running" @click="store.run()">
           {{ store.running ? `分析中 ${store.elapsedTick}s` : '开始分析' }}
@@ -400,6 +446,21 @@ function pick(q: string) {
 }
 .sel-model {
   width: 190px;
+}
+/* 下拉里每行的第二段说明。主文案给"选什么"，说明给"代价是什么" ——
+   两者都必须在，只有主文案的话用户不知道选它意味着什么。 */
+.opt-main {
+  margin-right: var(--sp-2);
+}
+.opt-note {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+/* 不可用：**不用告警色**。这不是错误，是"这个部署没配"，
+   而告警色在这个界面里是留给"这条别信"的。 */
+.opt-off {
+  font-size: var(--fs-xs);
+  color: var(--ink-4);
 }
 .examples {
   margin-top: var(--sp-3);

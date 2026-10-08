@@ -3,6 +3,7 @@ import type {
   AnalyseResult,
   ApiErrorPayload,
   Norm,
+  ModelsResult,
   NotCoveredPayload,
   ProbeResult,
   ReportDetail,
@@ -138,6 +139,17 @@ export function listReports(
 /** 取一份历史报告的正文。name 是落盘文件名，由列表接口给出 */
 export function getReport(name: string): Promise<ReportDetail> {
   return get<ReportDetail>(`/api/v1/reports/${encodeURIComponent(name)}`)
+}
+
+/**
+ * 可用模型清单 —— 模型下拉的**唯一**数据源。
+ *
+ * ★ 为什么要有这个接口：下拉原来是硬编码两项，而"有哪些模型可用"是一台机器
+ * （本机装了哪个 7b）加一份配置（服务端有没有云 key）的函数。硬编码必然漂移，
+ * 而漂移的表现是"选了一个跑不了的模型"——用户只会觉得"点了没反应"。
+ */
+export function listModels(): Promise<ModelsResult> {
+  return get<ModelsResult>('/api/v1/models')
 }
 
 /** 法条库探针 —— **不调模型**，秒回。扩库和调门槛时的主力工具 */

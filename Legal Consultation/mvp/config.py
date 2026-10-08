@@ -27,6 +27,37 @@ PROMPT_FILE = PROMPTS / "sys.md"
 SCHEMA_FILE = SCHEMA_DIR / "analysis.json"
 AUDIT_FILE = LOGS / "audit.jsonl"
 
+_ENV_FILE = ROOT / ".env"
+
+
+def _dotenv(name: str, default: str = "") -> str:
+    """读本地 `Legal Consultation/.env` 里的一个键（该文件已 gitignore）。
+
+    ★ 为什么需要它：`DEEPSEEK_API_KEY` 必须能"配一次就一直生效"，而不是每个
+      终端 set 一遍 —— 忘了 set 的表现是**云端静默回落本地**：用户以为在用云，
+      实际没有，而且不会有任何报错。那是最难发现的一类配置问题。
+
+    ★ **环境变量优先，文件只是兜底**：临时覆盖某一次运行直接 set 就行，
+      不必改文件（改文件容易忘，然后就一直用着错的 key）。
+
+    ⚠️ 解析**刻意只认 `KEY=VALUE`**，不做引号/转义/变量展开/多行续行。
+      这是个密钥文件：解析器越简单越好，复杂解析器的边角行为正是密钥被读错的地方。
+    """
+    v = os.getenv(name)
+    if v:
+        return v.strip()
+    try:
+        for line in _ENV_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, val = line.partition("=")
+            if k.strip() == name:
+                return val.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return default
+
 # --------------------------------------------------------------------------
 # Ollama
 # --------------------------------------------------------------------------
@@ -78,6 +109,85 @@ SEED = int(os.environ["LEGAL_SEED"]) if os.getenv("LEGAL_SEED") else None
 KEEP_ALIVE = os.getenv("LEGAL_KEEP_ALIVE", "30m")
 # 单次推理超时。3B 模型在 780M 上 400~700 token 大约 25~45 秒，600 秒是安全上限
 LLM_TIMEOUT = float(os.getenv("LEGAL_LLM_TIMEOUT", "600"))
+
+# --------------------------------------------------------------------------
+# 云侧（DeepSeek）—— 规格见《模型路线与部署方案》§9
+# --------------------------------------------------------------------------
+# 这一切都**不影响**只跑本地的既有用法：key 为空时云端模型一概标为不可用，
+# 默认模型仍然是本机 Ollama，一次请求都不会发出去。
+#
+# ⚠️ 下面这些默认值与 §9.9 一致，但**官方文档会变**（抓取日期 2026-10-08 已复核）：
+#    模型清单、单价、高峰时段都可能调整，动云之前先看
+#    https://api-docs.deepseek.com/quick_start/pricing
+DEEPSEEK_API_KEY = _dotenv("DEEPSEEK_API_KEY").strip()
+DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
+
+# 云端推理超时。★ **与本地那个 600 秒分开是有意的**：
+#   600s 是给 780M 核显定的（7b 一次 46 秒，长文档更久）；
+#   云端通常几秒就回，真挂到 180 秒基本是注定失败的连接，再等只是白占一个并发位。
+#   另外官方说明：非流式请求若 10 分钟内未开始推理，服务端会主动断连。
+DEEPSEEK_TIMEOUT = float(os.getenv("LEGAL_DEEPSEEK_TIMEOUT", "180"))
+
+# max_tokens 封顶。★ 这是**成本闸门**，不是质量参数：
+#   输出 token 是单价最高的一项，而本项目的调用是"填结构化字段"，
+#   实测 400~700 token 就够；给到 4000 是留足长文档的余量。
+#   官方上限 393216，但那是给长文生成的，本项目用不到。
+DEEPSEEK_MAX_TOKENS = int(os.getenv("LEGAL_DEEPSEEK_MAX_TOKENS", "4000"))
+
+# 云端失败（402 余额不足 / 429 超并发 / 5xx / 超时）时是否自动回落到本地 Ollama。
+# ★ 默认开。@see llm.py 里"降级必须写进报告"那一段 —— 静默换模型比不换更糟。
+CLOUD_FALLBACK = os.getenv("LEGAL_CLOUD_FALLBACK", "1") == "1"
+
+# 是否允许前端带自己的 key（随请求头传，网关转发）。默认关：key 会经过网关，
+# 开着就要保证它**不进日志、不进审计、不下发给别的客户端**。
+ALLOW_USER_KEY = os.getenv("LEGAL_ALLOW_USER_KEY", "0") == "1"
+
+# ---- 云端模型目录（前端下拉 + /api/v1/models 的数据源）--------------------
+# ★ 本地模型**不写在这里**：它们的真相是 Ollama 的 `/api/tags`，
+#   写死了就会出现"下拉里有、实际没 pull"这种最容易被当成 bug 的不一致。
+#   这里只列云端 —— 它们的真相是官方文档，没有可查询的接口。
+#
+# 每项：
+#   id       本项目写法，前端与审计里用的就是它（`<provider>/<model>`）
+#   model    上游真实模型名，只有 provider 实现会读
+#   label    下拉里显示什么。**必须写明代价**（贵/慢/是否思考），
+#            让用户在点之前知道自己在选什么 —— 见 §8.2③「用户知情才叫选择」
+#   thinking 是否走思考模式。关掉时显式发 disabled，见 §9.3①
+#   note     一句话说明，给前端做悬停提示
+#
+# ⚠️ 不要写 `deepseek-chat` / `deepseek-reasoner`：官方当前只有 flash 与 v4-pro；
+#    旧名 `deepseek-v4-flash` 虽仍被接受，但模型**已退役**，请求会被 V4.1-Flash
+#    承接并按 Flash 计费 —— 写进代码只会让人以为在用一个不存在的东西。
+CLOUD_MODELS: list[dict] = [
+    {
+        "id": "deepseek/deepseek-flash",
+        "model": "deepseek-flash",
+        "label": "云端 Flash（约 3 秒 · 按次计费）",
+        "thinking": False,
+        "note": "默认云档：便宜、快，做结构化字段抽取足够",
+    },
+    {
+        "id": "deepseek/deepseek-flash-thinking",
+        "model": "deepseek-flash",
+        "label": "云端 Flash · 思考（慢数倍 · 更贵）",
+        "thinking": True,
+        "note": "疑难要件涵摄、刑事定性用；推理 token 同样计费",
+    },
+    {
+        "id": "deepseek/deepseek-v4-pro",
+        "model": "deepseek-v4-pro",
+        "label": "云端 Pro（约 3 秒 · 单价约为 Flash 的 3~4 倍）",
+        "thinking": False,
+        "note": "更强，单价比 flash 高约 3~4 倍",
+    },
+    {
+        "id": "deepseek/deepseek-v4-pro-thinking",
+        "model": "deepseek-v4-pro",
+        "label": "云端 Pro · 思考（最贵档）",
+        "thinking": True,
+        "note": "只在关键案情上用；推理 token 同样计费",
+    },
+]
 
 # --------------------------------------------------------------------------
 # 检索

@@ -178,6 +178,39 @@ export interface ApiErrorPayload {
 }
 
 /**
+ * `GET /api/v1/models` 里的一项。
+ *
+ * ⚠️ `label` 是**后端给的**，不是前端拼的 —— 一句"（免费 · 需排队）"里
+ * 藏着的是那次部署的配置（有没有配云 key）和这台机器的实际情况（装了什么模型），
+ * 前端瞎拼会立刻变成假话。
+ */
+export interface ModelInfo {
+  /** 本项目写法 `<provider>/<model>`；无前缀的是历史遗留，前端不再产生 */
+  id: string
+  /** 上游真实模型名 */
+  model: string
+  /** 直接显示给人看的一句话，已含代价说明（免费/计费、快/慢、要不要排队） */
+  label: string
+  note: string
+  provider: 'ollama' | 'deepseek' | string
+  thinking: boolean
+  /** 云端模型在没配 key 时为 false —— **要显示成不可用，而不是从列表里消失** */
+  available: boolean
+  unavailable_reason: string
+}
+
+export interface ModelsResult {
+  models: ModelInfo[]
+  /** 服务端默认模型（无前缀 = 本机默认） */
+  default: string
+  /** 是否允许用户带自己的 key（默认关） */
+  allow_user_key: boolean
+  /** 本地那一档的实测单次耗时（审计里 elapsed_s 的中位数），用来标"约多少秒" */
+  local_per_request_s: number
+  cloud: { ok: boolean; configured: boolean; base: string; models: string[]; error: string }
+}
+
+/**
  * `GET /api/v1/auth/whoami`。
  *
  * ⚠️ 闸门关着（`legal.auth.enabled: false`）时返回的是

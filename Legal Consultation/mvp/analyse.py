@@ -109,6 +109,7 @@ def analyse(
     mode=None,
     seed: int | None = None,
     document: bool = False,
+    user: str | None = None,
 ) -> Result:
     query = (query or "").strip()
     if not query:
@@ -181,6 +182,9 @@ def analyse(
         prompt_file=getattr(mode, "prompt_file", None),
         schema_file=getattr(mode, "schema_file", None),
         seed=seed,
+        # 只有云端会用它（换算成匿名 user_id）；本地路径完全不看。
+        # CLI 不传 → None → 不发这个字段。
+        user=user,
     )
     retried = False
     try:
@@ -319,6 +323,23 @@ def save(result: Result, query: str, *, stem: str | None = None, mode=None,
     # 那会让每条 CLI 报告都带一个 null，网关的"无归属"判定就得跟着改。
     if user:
         rec["user"] = user
+
+    # 云侧计费 / 配额的数据源（《方案》§9.3③）。
+    # ★ **本地也写同名字段**：名字一致，以后做用量报表才不用分两套读法；
+    #   本地那两个值就是原来的 prompt_eval_count / eval_count。
+    _m = result.meta
+    rec["provider"] = _m.get("provider") or "ollama"
+    rec["prompt_tokens"] = _m.get("prompt_tokens", _m.get("prompt_eval_count"))
+    rec["completion_tokens"] = _m.get("completion_tokens", _m.get("eval_count"))
+    for _k in ("reasoning_tokens", "cache_hit_tokens", "cache_miss_tokens"):
+        if _m.get(_k) is not None:
+            rec[_k] = _m[_k]
+    # 降级时记下"你选的是哪个"：`model` 永远记**实际用的**那个，
+    # 只有这两个字段对不上时，才看得出这一条报告不是按用户选的模型跑的。
+    if _m.get("requested_model") and _m["requested_model"] != _m.get("model"):
+        rec["requested_model"] = _m["requested_model"]
+    if _m.get("degraded"):
+        rec["degraded"] = _m["degraded"]
     # 刑事特有：记下初步罪名，便于事后抽查定性是否离谱
     if result.analysis.get("charge"):
         rec["charge"] = result.analysis["charge"]

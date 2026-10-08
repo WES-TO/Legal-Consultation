@@ -28,6 +28,21 @@ def _header(meta: dict) -> str:
         header += f"　|　{meta['tok_per_s']} tok/s"
     if meta.get("cached"):
         header += "　|　⚡ 缓存命中"
+
+    # ★ 降级必须写进报告本身，不能只写在日志里（《方案》§8.2④）。
+    #
+    #   为什么放在**报告头**而不是文末：读报告的人可能在微信里只看到截图的上半部分，
+    #   也可能只复制了前几段。放在头部意味着"只要读了这份报告，就一定看到它变了"。
+    #   这与"截断必须写进报告"是同一条原则 —— 静默换模型比不换更糟：
+    #   用户以为拿到的是云端强模型的结论，实际是 7b 的，而两者在"答反"上差得很远。
+    degraded = meta.get("degraded")
+    if degraded:
+        header += (
+            f"\n>\n> ⚠️ **已降级**：本次请求的 `{degraded.get('from', '—')}` 没有跑成"
+            f"（{degraded.get('reason', '原因未记录')}），"
+            f"报告实际由 `{meta.get('model', '—')}`（{meta.get('provider', '本地')}）生成。"
+            "**结论请按该模型的能力理解，不要按你选的那一档理解。**"
+        )
     return header
 
 

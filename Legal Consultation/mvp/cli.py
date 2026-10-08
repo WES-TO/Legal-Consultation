@@ -282,6 +282,16 @@ def run_check(retrievers: dict[str, Retriever]) -> None:
     print("\n---- Ollama ----")
     check_ollama(strict=False)
 
+    # 云侧**只报配置，不探网络** —— 没配 key 时联网也只会拿一个 401，
+    # 而"没配 key"和"网络不通"对用户是两件事，混报会让人去查网络。
+    print("\n---- 云端 ----")
+    c = llm.cloud_status()
+    if c["ok"]:
+        print(f"✅ 已配置（{c['base']}），可用模型：{', '.join(c['models'])}")
+    else:
+        print(f"— 未配置：{c['error']}")
+        print("   本地模型不受影响；要用云端请设 DEEPSEEK_API_KEY")
+
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
@@ -335,7 +345,15 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     if not args.no_ollama_check:
-        check_ollama()
+        # ★ 云端模型**不需要**本机 Ollama 在跑 —— 只有"回落兜底"才需要它。
+        #   所以这里不能沿用那个会 sys.exit(1) 的严格版：
+        #   把"兜底没了"报成"不能跑"，会让人以为云端也用不了，
+        #   而实际上这一轮本来就不打算走本地。
+        if (args.model or "").startswith("deepseek/"):
+            if not check_ollama(strict=False):
+                print("   （本次用的是云端模型，本地不可用只影响「回落兜底」）")
+        else:
+            check_ollama()
 
     def dispatch(text: str, *, document: bool = False) -> None:
         forced = None if args.mode == "auto" else args.mode

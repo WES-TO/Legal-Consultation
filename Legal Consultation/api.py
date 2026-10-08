@@ -139,6 +139,51 @@ class GpuQueue:
 _GPU = GpuQueue()
 
 
+class _NoQueue:
+    """云端请求用的"不排队"凭据 —— 形状与 `_Ticket` 一样，调用处不必分叉。
+
+    ★ 为什么云端**不能**共用 GPU 队列：那个队列的存在理由是硬件
+      （780M 一次只能跑一个推理）。云端没有这个限制（官方账号级并发
+      flash 2500 / pro 500）。让它一起排的话，用户花了钱买到的速度
+      会原封不动被本地那 46 秒吃掉 —— 而且他看不到原因，只会觉得"云端也这么慢"。
+
+    ⚠️ 已知的边界：云端失败**回落到本地**时，这次推理没有经过 GPU 队列，
+      可能与另一个本地请求同时跑（核显会变慢，但不会出错）。
+      要把这条也堵上，得让回落路径反过来去排队，而那要求 mvp/ 知道
+      网关层的排队机制 —— 代价大于收益。这里记下来，别当成 bug 查。
+    """
+
+    ahead = 0
+
+    def enqueue(self) -> "_NoQueue":
+        """与 `GpuQueue.enqueue()` 同名同形 —— 调用处因此**不用为云端分叉**。
+
+        ⚠️ 这个方法不能少：调用处写的是 `_queue_for(req.model).enqueue()`，
+        少了它就变成 AttributeError，而它在**生成器进入 try 之前**执行，
+        于是异常直接冲出 SSE 生成器 —— 前端看到的是流莫名中断，
+        连一个 error 事件都没有。这个坑是跑端到端时才暴露的。
+        """
+        return self
+
+    async def wait(self) -> None:
+        return None
+
+    def done(self) -> None:
+        return None
+
+
+_NO_QUEUE = _NoQueue()
+
+
+def _queue_for(model: str | None) -> "GpuQueue | _NoQueue":
+    """按模型前缀选队列。**判据是前缀，不是"有没有 key"** ——
+    没配 key 时云端请求会回落本地，那时它确实该排队，但那次排队发生在
+    回落之后、不在这个层面，这里仍然按用户的选择来分。"""
+    if (model or "").startswith("deepseek/"):
+        return _NO_QUEUE
+    return _GPU
+
+
 # --------------------------------------------------------------------------
 # 排队 ETA：从审计的历史 elapsed_s 里估"一次推理要多久"
 # --------------------------------------------------------------------------
@@ -336,6 +381,32 @@ def health():
             "eta_s": round((_GPU.waiting + (1 if _GPU.running else 0))
                            * _per_request_seconds()),
         },
+        # 云侧状态。**只报配置，不探测网络** —— 没配 key 时联网也只会拿一个 401，
+        # 而"没配 key"和"网络不通"对用户是两件事，混报会让人去查网络。
+        "cloud": llm.cloud_status(),
+    }
+
+
+@app.get("/api/v1/models")
+def list_models():
+    """可用模型清单 —— 前端模型下拉的数据源。
+
+    ★ 为什么要有这个接口：下拉框原来是**硬编码两项**（在 `ConsultView.vue` 里），
+      而"有哪些模型可用"是一台机器 + 一份配置的函数：本机装了哪个 7b、服务端有没有
+      配云 key，前端都无从知道。硬编码的下拉必然漂移 ——
+      要么列出一个没 pull 的模型，要么漏掉刚装的，而两种都表现为"选了没反应"。
+
+    ⚠️ 与 `/api/v1/norms` 一样，这个接口**不含任何咨询内容**，但**不破例免鉴权**：
+      前端每个请求都带口令，为它单开口子只会形成一个"按内容敏感性逐个谈"的先例。
+    """
+    return {
+        "models": llm.catalog(),
+        "default": config.MODEL,          # 无前缀 = 本机默认
+        "allow_user_key": config.ALLOW_USER_KEY,
+        # 本地那一档"约多少秒"由这里给：它是**实测 EMA**，不是写死的数字
+        # （见 _per_request_seconds 的说明：中位数，不是方案原文写的 EMA）
+        "local_per_request_s": round(_per_request_seconds(), 1),
+        "cloud": llm.cloud_status(),
     }
 
 
@@ -374,7 +445,7 @@ async def analyse_sync(req: AnalyseRequest):
 
     ★ 排队反馈只能靠结果里的 `queued_s`（没有 SSE 可推），见 `_result_dto`。
     """
-    ticket = _GPU.enqueue()
+    ticket = _queue_for(req.model).enqueue()
     t0 = time.perf_counter()
     try:
         await ticket.wait()
@@ -397,7 +468,8 @@ async def analyse_sync(req: AnalyseRequest):
 
         try:
             res = await asyncio.to_thread(
-                A.analyse, req.query, r, model=req.model, mode=mode, seed=req.seed)
+                A.analyse, req.query, r, model=req.model, mode=mode, seed=req.seed,
+                user=req.user)
         except llm.LLMError as e:
             return JSONResponse(status_code=503,
                                 content={"error": "LLM_ERROR", "message": str(e)})
@@ -427,7 +499,7 @@ async def analyse_stream(req: AnalyseRequest):
         #   在 `ticket.wait()` **之前**发出去 —— wait() 一旦阻塞，这个生成器就停在那
         #   一行，前端在整段排队期间收不到**任何**事件。那不是"没显示排队"，是
         #   "没东西可显示"，用户看到的是"点了没反应"。
-        ticket = _GPU.enqueue()
+        ticket = _queue_for(req.model).enqueue()
         try:
             # 只在前 面真的有人时才发。没有等待却闪一格"排队中"，
             # 反而让人以为系统在忙 —— 排队提示的信噪比全靠这一点。
@@ -475,7 +547,7 @@ async def analyse_stream(req: AnalyseRequest):
                 try:
                     res = await asyncio.to_thread(
                         A.analyse, req.query, r, model=req.model, mode=mode,
-                        seed=req.seed)
+                        seed=req.seed, user=req.user)
                 except llm.TruncatedError as e:
                     # 截断是"这一轮没收住"，不是"模型不会" —— 分开报
                     yield sse("error", {"error": "TRUNCATED_OUTPUT", "message": str(e)})
