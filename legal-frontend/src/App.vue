@@ -7,6 +7,24 @@ import * as auth from '@/api/auth'
 
 const route = useRoute()
 
+/**
+ * 免责声明正文。**只此一份。**
+ *
+ * ★ 页脚那条和开屏弹窗用的必须是同一个字符串：两处各写一遍的话，
+ *   改了这处忘那处，就会出现"弹窗说的和页脚写的不是一回事" ——
+ *   而在免责声明上，这种不一致本身就是风险。
+ * ★ 之所以开屏就要弹一次，而不是只放在页脚：页脚是**永远在场**的东西，
+ *   人扫两眼就当背景了；而"不构成法律意见"这件事，是要在**开始用之前**
+ *   让人过一遍的。页脚负责常驻提醒，弹窗负责确保第一次一定看到。
+ */
+const DISCLAIMER =
+  '本系统基于单方陈述与有限材料自动生成，仅供参考，不构成法律意见，' +
+  '亦不替代执业律师的个案审查。系统会拒绝回答法条库未覆盖的问题，' +
+  '但回答正确性仍受模型能力限制，请务必核对引用的法条原文。'
+
+/** 开屏免责弹窗是否可见。默认 true —— 每次打开页面都要过一遍。 */
+const noticeOpen = ref(true)
+
 const navs = [
   { path: '/consult', label: '法律咨询' },
   { path: '/report', label: '报告详情' },
@@ -111,7 +129,7 @@ async function submitUnlock() {
   <el-container class="app">
     <el-header class="app-header">
       <div class="brand">
-        <span class="brand-title">校园法律事务助手</span>
+        <span class="brand-title">乐宇法宝</span>
         <span class="brand-sub">法条检索 + 结构化分析 · 本地推理</span>
       </div>
       <!-- 用普通 router-link 而不是 el-menu：默认的蓝色下划线是最后一处
@@ -155,16 +173,49 @@ async function submitUnlock() {
           版式上它是一个常驻的尾注带（唯一的整幅淡墨底区块，扫一眼就能看到），
           但**刻意不用黄色告警色**：告警色在这个界面里是留给"这一条别信"的，
           用在一条永远在场的声明上会把告警色本身稀释掉。
+        ⚠️ 正文取自 `DISCLAIMER`（脚本区那一个常量），**不要在这里再写一遍** ——
+          它和开屏弹窗必须是同一句话，各写一份必然漂移。
       -->
       <div class="foot-note">
         <span class="chip foot-label">免责</span>
-        <p class="foot-text">
-          本系统基于单方陈述与有限材料自动生成，<b>仅供参考，不构成法律意见</b>，
-          亦不替代执业律师的个案审查。系统会拒绝回答法条库未覆盖的问题，
-          但回答正确性仍受模型能力限制，请务必核对引用的法条原文。
-        </p>
+        <p class="foot-text">{{ DISCLAIMER }}</p>
       </div>
     </el-footer>
+
+    <!-- ─────────── 开屏免责声明（每次打开都要过） ─────────── -->
+    <el-dialog
+      v-model="noticeOpen"
+      title="免责声明"
+      width="min(560px, 92vw)"
+      align-center
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
+      :show-close="false"
+      append-to-body
+    >
+      <p class="notice-text">{{ DISCLAIMER }}</p>
+      <!-- ★ 不是每条都等重：真正要人记住的是「不构成法律意见」和
+           「务必核对法条原文」这两句，所以把它们拎出来单列。
+           提醒的有效性取决于**说几件事**，而不是**说得多大声**。 -->
+      <ul class="notice-list">
+        <li>它是<strong>参考</strong>，不是法律意见，也不能替代律师的个案审查。</li>
+        <!-- ⚠️ 这里**不能**写"库外问题会被拒答" —— 那是内部说法，用户看不懂，
+             而且第一反应是"我问的每个新问题都会被拒吗"。判断依据是
+             **库里有没有对应法条**，不是问题新不新，这句必须把这个说清楚。 -->
+        <li>
+          <b>只回答法条库收录范围内的问题</b>：库里没有对应法条的（如商标、专利、公司股权）
+          会被直接拒答，
+        </li>
+        <li>库内问题的<b>正确性仍受模型能力限制</b> —— 引用法条请核对原文。</li>
+        <li>
+          库里收了哪些，可在「法条库浏览」页查看；拿不准能不能答，
+          先用「法条库探针」试一下（<b>不调模型、秒回、免费</b>）。
+        </li>
+      </ul>
+      <template #footer>
+        <el-button type="primary" @click="noticeOpen = false">我已阅读并知悉</el-button>
+      </template>
+    </el-dialog>
 
     <!-- ─────────── 解锁（全局，唯一的入口） ─────────── -->
     <el-dialog
@@ -313,10 +364,13 @@ async function submitUnlock() {
   display: flex;
   align-items: baseline;
   gap: var(--sp-3);
+  /* 底色调深一档、左侧竖线加粗到 3px：**醒目靠加重本身，不靠换颜色**。
+     告警色在这个界面里是留给"这一条别信"的，用在一条永远在场的声明上，
+     会把那个颜色本身稀释掉 —— 于是下次真有风险时它就不好使了。 */
   background: var(--wash);
-  border-left: 2px solid var(--ink);
+  border-left: 3px solid var(--ink);
   border-radius: var(--r-2);
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-4);
 }
 /* 几何来自共享的 .chip，这里只补它自己的两处差异 */
 .foot-label {
@@ -327,12 +381,30 @@ async function submitUnlock() {
 }
 .foot-text {
   margin: 0;
-  font-size: var(--fs-xs);
-  line-height: 1.75;
-  /* ink-3 对淡墨底折算后仍 ≥4.5:1 —— 免责声明绝不能用浅灰糊过去 */
+  /* xs → sm：免责声明是全站唯一一处"读不清就等于没写"的文字 */
+  font-size: var(--fs-sm);
+  line-height: 1.8;
+  color: var(--ink);
+}
+/* 开屏弹窗里的正文。比页脚再大一档 —— 这一次是要人**读**，不是扫 */
+.notice-text {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-md);
+  line-height: 1.85;
+  color: var(--ink);
+}
+.notice-list {
+  margin: 0;
+  padding-left: 20px;
+  font-size: var(--fs-sm);
+  line-height: 1.9;
   color: var(--ink-2);
 }
-.foot-text b {
+.notice-list li {
+  margin-bottom: 2px;
+}
+.notice-list strong,
+.notice-list b {
   color: var(--ink);
 }
 /* 对话框里的两段。scoped 属性跟着模板元素走，所以 append-to-body 之后照样命中 */
