@@ -8,7 +8,14 @@ import type {
   ProbeResult,
   ReportDetail,
   ReportListResult,
+  ReportMetaPatch,
   WhoAmI,
+  LoginResult,
+  AdminUser,
+  AdminStats,
+  AdminReport,
+  AdminAuditItem,
+  AdminNorm,
 } from './types'
 
 /** 后端返回的 422 是「库未覆盖」—— 那是设计如此，不是故障 */
@@ -116,6 +123,22 @@ async function get<T>(path: string): Promise<T> {
   return (await res.json()) as T
 }
 
+async function patchApi<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) return fail(res)
+  return (await res.json()) as T
+}
+
+async function del<T>(path: string): Promise<T> {
+  const res = await fetch(path, { method: 'DELETE', headers: authHeaders() })
+  if (!res.ok) return fail(res)
+  return (await res.json()) as T
+}
+
 /**
  * 当前身份。**它本身就是一个"这个口令对不对"的探针**（网关侧刻意没把它加进白名单）。
  *
@@ -125,6 +148,73 @@ async function get<T>(path: string): Promise<T> {
  */
 export function whoami(): Promise<WhoAmI> {
   return get<WhoAmI>('/api/v1/auth/whoami')
+}
+
+/**
+ * 用户名密码登录拿 token。
+ * ★ 不走 fail()：登录失败的 401 是业务结果，不该触发 onUnauthorized（在登录页自我跳转）。
+ */
+export async function login(
+  username: string, password: string,
+): Promise<{ ok: boolean; data?: LoginResult; message?: string }> {
+  let res: Response
+  try {
+    res = await fetch('/api/v1/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    })
+  } catch {
+    return { ok: false, message: '连不上网关，请确认服务已启动' }
+  }
+  if (res.ok) return { ok: true, data: (await res.json()) as LoginResult }
+  let message = `HTTP ${res.status}`
+  try {
+    message = ((await res.json()) as ApiErrorPayload).message ?? message
+  } catch { /* 响应体不是 JSON */ }
+  return { ok: false, message }
+}
+
+/** 探测评委演示入口是否开启（未登录时可调） */
+export async function demoAvailable(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/v1/auth/demo-enabled')
+    if (!res.ok) return false
+    return ((await res.json()) as { enabled: boolean }).enabled === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 评委演示入口：按角色直接换 token（需后端 demo-enabled=true）。
+ * 与 login 一样不走 fail()，避免业务 404/401 触发跳登录页。
+ */
+export async function demoLogin(
+  role: 'admin' | 'user',
+  key: string,
+): Promise<{ ok: boolean; data?: LoginResult; message?: string }> {
+  let res: Response
+  try {
+    res = await fetch('/api/v1/auth/demo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role, password: key }),
+    })
+  } catch {
+    return { ok: false, message: '连不上网关' }
+  }
+  if (res.ok) return { ok: true, data: (await res.json()) as LoginResult }
+  let message = `HTTP ${res.status}`
+  try { message = ((await res.json()) as ApiErrorPayload).message ?? message } catch { /* 非 JSON */ }
+  return { ok: false, message }
+}
+
+/** 退出登录：让服务端 token 失效（失败也要清本地） */
+export async function logout(): Promise<void> {
+  try {
+    await fetch('/api/v1/auth/logout', { method: 'POST', headers: authHeaders() })
+  } catch { /* 网络失败也要继续清本地 */ }
 }
 
 export function getHealth(): Promise<HealthResult> {
@@ -206,4 +296,142 @@ export function analyseSync(
     model: model || null,
     save_report: true,
   })
+}
+
+// ---- 历史报告元数据（正文不动）----
+export function updateReportMeta(name: string, meta: ReportMetaPatch): Promise<NonNullable<ReportDetail['meta']>> {
+  return patchApi<NonNullable<ReportDetail['meta']>>(
+    `/api/v1/reports/${encodeURIComponent(name)}/meta`, meta)
+}
+export function deleteReport(name: string): Promise<{ name: string; deleted: boolean }> {
+  return del(`/api/v1/reports/${encodeURIComponent(name)}`)
+}
+export function restoreReport(name: string): Promise<{ name: string; deleted: boolean }> {
+  return post(`/api/v1/reports/${encodeURIComponent(name)}/restore`, {})
+}
+
+// ---- 管理端七板块 ----
+export function adminStats(): Promise<AdminStats> {
+  return get<AdminStats>('/api/v1/admin/stats')
+}
+export function adminListUsers(): Promise<{ items: AdminUser[]; total: number }> {
+  return get('/api/v1/admin/users')
+}
+export function adminCreateUser(data: { username: string; password: string; role: string; displayName?: string }): Promise<{ username: string; role: string }> {
+  return post('/api/v1/admin/users', data)
+}
+export function adminUpdateUser(username: string, patch: { password?: string; role?: string; displayName?: string; enabled?: boolean }): Promise<{ username: string; updated: boolean }> {
+  return patchApi(`/api/v1/admin/users/${encodeURIComponent(username)}`, patch)
+}
+export function adminDeleteUser(username: string): Promise<{ username: string; deleted: boolean }> {
+  return del(`/api/v1/admin/users/${encodeURIComponent(username)}`)
+}
+export function adminReports(): Promise<{ items: AdminReport[]; total: number }> {
+  return get('/api/v1/admin/reports')
+}
+export function adminSetOwner(name: string, owner: string): Promise<{ name: string; owner: string }> {
+  return patchApi(`/api/v1/admin/reports/${encodeURIComponent(name)}/owner`, { owner })
+}
+export function adminDeleteReport(name: string): Promise<{ name: string; deleted: boolean }> {
+  return del(`/api/v1/admin/reports/${encodeURIComponent(name)}`)
+}
+export function adminRestoreReport(name: string): Promise<{ name: string; deleted: boolean }> {
+  return post(`/api/v1/admin/reports/${encodeURIComponent(name)}/restore`, {})
+}
+export function adminAudit(): Promise<{ items: AdminAuditItem[]; total: number }> {
+  return get('/api/v1/admin/audit')
+}
+export function adminModels(): Promise<ModelsResult> {
+  return get<ModelsResult>('/api/v1/admin/models')
+}
+export function adminHealth(): Promise<Record<string, unknown>> {
+  return get<Record<string, unknown>>('/api/v1/admin/health')
+}
+export function adminNorms(mode: string, q: string): Promise<{ items: AdminNorm[]; total: number; normFile: string }> {
+  const p = new URLSearchParams({ mode, q })
+  return get(`/api/v1/admin/norms?${p.toString()}`)
+}
+
+/** 文档解析：把文件读成 base64 交给后端，返回清洗后的正文 */
+export interface ExtractResult {
+  text: string
+  source: string
+  fmt: string
+  pages: number | null
+  truncated: boolean
+  max_chars: number
+}
+export async function extractDocument(file: File): Promise<ExtractResult> {
+  const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+  if (!['.pdf', '.md', '.txt', '.text', '.docx'].includes(ext)) {
+    throw new Error('只支持 PDF、Markdown、txt 或 Word 文档')
+  }
+  const buf = await file.arrayBuffer()
+  // 分块转 base64，避免大文件一次 String.fromCharCode 参数过多爆栈
+  const bytes = new Uint8Array(buf)
+  let binary = ''
+  const CHUNK = 0x8000
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK))
+  }
+  return post('/api/v1/extract', {
+    filename: file.name,
+    content_b64: btoa(binary),
+  })
+}
+
+// ---- 收藏（用户端）----
+export interface FavoriteItem {
+  name: string
+  query?: string | null
+  ts?: string | null
+  mode?: string | null
+  owner?: string
+  deleted?: boolean
+}
+export function addFavorite(reportName: string): Promise<{ reportName: string; favorited: boolean }> {
+  return post('/api/v1/favorites', { reportName })
+}
+export function removeFavorite(name: string): Promise<{ reportName: string; favorited: boolean }> {
+  return del(`/api/v1/favorites/${encodeURIComponent(name)}`)
+}
+export function listFavorites(): Promise<{ items: FavoriteItem[]; total: number }> {
+  return get('/api/v1/favorites')
+}
+export function checkFavorite(name: string): Promise<{ favorited: boolean }> {
+  return get(`/api/v1/favorites/check/${encodeURIComponent(name)}`)
+}
+
+// ---- 反馈（用户端）----
+export interface FeedbackItem {
+  id: number
+  username: string
+  content: string
+  status: string
+  reply: string
+  created_at: string
+  updated_at: string
+}
+export function submitFeedback(content: string): Promise<{ id: number; submitted: boolean }> {
+  return post('/api/v1/feedback', { content })
+}
+export function listMyFeedback(): Promise<{ items: FeedbackItem[] }> {
+  return get('/api/v1/feedback')
+}
+
+// ---- 管理端收藏 / 反馈 ----
+export interface AdminFavoriteItem {
+  username: string
+  report_name: string
+  report_owner?: string
+  created_at: string
+}
+export function adminFavorites(): Promise<{ items: AdminFavoriteItem[]; total: number }> {
+  return get('/api/v1/admin/favorites')
+}
+export function adminFeedback(): Promise<{ items: FeedbackItem[]; total: number }> {
+  return get('/api/v1/admin/feedback')
+}
+export function adminHandleFeedback(id: number, status: string, reply: string): Promise<{ id: number; status: string; reply: string }> {
+  return patchApi(`/api/v1/admin/feedback/${id}`, { status, reply })
 }

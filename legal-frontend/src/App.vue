@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
-import { whoami } from '@/api/client'
+import { whoami, logout } from '@/api/client'
+import { useAnalysisStore } from '@/stores/analysis'
 import * as auth from '@/api/auth'
 
 const route = useRoute()
+const router = useRouter()
+const analysis = useAnalysisStore()
 
 /**
  * 免责声明正文。**只此一份。**
@@ -29,6 +32,8 @@ const navs = [
   { path: '/consult', label: '法律咨询' },
   { path: '/report', label: '报告详情' },
   { path: '/history', label: '历史记录' },
+  { path: '/favorites', label: '我的收藏' },
+  { path: '/feedback', label: '意见反馈' },
   { path: '/norms', label: '法条库浏览' },
   { path: '/probe', label: '法条库探针' },
   { path: '/system', label: '系统状态' },
@@ -42,6 +47,8 @@ const active = computed(() => route.path)
 function isActive(path: string) {
   return active.value === path || active.value.startsWith(`${path}/`)
 }
+/** 登录页自成一体，不套顶栏/页脚外壳 */
+const isLoginPage = computed(() => route.path === '/login')
 
 // ─────────────── 访问口令 ───────────────
 //
@@ -84,14 +91,38 @@ onMounted(async () => {
     const me = await whoami()
     auth.currentUser.value = me.user
     auth.gateOn.value = me.authenticated
+    if (me.dbUser) {
+      auth.dbMode.value = true
+      auth.role.value = me.role || ''
+      auth.displayName.value = me.displayName || me.user
+    }
   } catch {
-    /* 401 已由 onUnauthorized 处理；其余（网关没通）留给系统状态页去说 */
+    /* 401 已由 onUnauthorized 处理（数据库模式跳登录页）；网关没通留给系统状态页 */
+  } finally {
+    // 探测结束必须放行路由守卫，否则会卡在守卫里
+    auth.markBootstrapped()
   }
 })
 
 function openUnlock() {
   unlockError.value = ''
   auth.unlockVisible.value = true
+}
+
+/** 退出：数据库模式走 logout + 回登录页；旧口令模式沿用它自己的清法 */
+async function lock() {
+  // ★ 先清分析态：上一个用户没手动清的问题/结论不能留给下一个登录的人
+  analysis.clearAll()
+  if (auth.dbMode.value === true) {
+    await logout()
+    auth.clearIdentity()
+    router.push('/login')
+    return
+  }
+  auth.unlockSuppressed.value = true
+  auth.clearPass()
+  auth.currentUser.value = ''
+  auth.unlockSeq.value += 1
 }
 
 /**
@@ -127,7 +158,7 @@ async function submitUnlock() {
 
 <template>
   <el-container class="app">
-    <el-header class="app-header">
+    <el-header v-if="!isLoginPage" class="app-header">
       <div class="brand">
         <span class="brand-title">乐宇法宝</span>
         <span class="brand-sub">法条检索 + 结构化分析 · 本地推理</span>
@@ -144,28 +175,38 @@ async function submitUnlock() {
         >
           {{ n.label }}
         </router-link>
-        <!-- 身份指示。**这一条不是装饰**：「按人隔离」必须对用户可见 ——
-             同事看到列表里没有自己的报告时，得能一眼看出"是没解锁"，
-             而不是"我的数据丢了"。闸门关着（gateOn === false）时整块不显示。 -->
+        <!-- 管理端入口：仅数据库管理员可见（后端 /admin/** 再验一次角色） -->
+        <router-link
+          v-if="auth.role.value === 'admin'"
+          to="/admin"
+          class="nav-link"
+          :class="{ 'is-active': isActive('/admin') }"
+        >管理</router-link>
+        <!-- 身份指示：数据库模式显示"已解锁 · 显示名"，点它换账号（回登录页）；
+             旧口令模式点它弹解锁框。 -->
         <button
           v-if="gateOn"
           type="button"
           class="who"
           :class="{ 'is-locked': !me }"
-          :title="me ? '点这里可以换一个口令' : '点这里输入访问口令'"
-          @click="openUnlock"
+          :title="me ? '点这里切换账号' : '点这里登录'"
+          @click="auth.dbMode.value === true ? router.push('/login') : openUnlock()"
         >
           <span class="who-dot" aria-hidden="true"></span>
-          {{ me ? `已解锁 · ${me}` : '未解锁' }}
+          {{ me ? `已解锁 · ${auth.displayName.value || me}` : '未解锁' }}
+        </button>
+        <!-- 退出：数据库模式清 token 并清空屏幕上的记录，防止下一个人接手看到 -->
+        <button v-if="gateOn && me" type="button" class="who who-lock" title="退出登录" @click="lock">
+          退出
         </button>
       </nav>
     </el-header>
 
-    <el-main class="app-main">
+    <el-main :class="isLoginPage ? 'app-main-login' : 'app-main'">
       <router-view />
     </el-main>
 
-    <el-footer class="app-footer">
+    <el-footer v-if="!isLoginPage" class="app-footer">
       <!--
         ★ 免责声明**常驻可见，不可折叠**。
           这不是客套 —— 系统的定性判断在全新领域上大概三到五成正确，
@@ -353,6 +394,10 @@ async function submitUnlock() {
   margin: 0 auto;
   padding: var(--sp-5) var(--sp-5) var(--sp-2);
 }
+/* 登录页自己铺满居中，不套外壳宽度与内边距 */
+.app-main-login { width: 100%; padding: 0; }
+/* 退出按钮：虚线边，与"切换账号"的圆点按钮区分 */
+.who-lock { border-style: dashed; }
 .app-footer {
   max-width: var(--shell-w);
   width: 100%;

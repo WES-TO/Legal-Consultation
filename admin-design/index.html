@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理端 · 乐宇法宝</title>
+<style>
+/* 与 legal-frontend/src/style.css 同一套 token；此文件单独打开即可预览，不依赖构建。 */
+:root{
+  --ink:#16181a; --ink-2:#33383c; --ink-3:#5f666b; --ink-4:#8a9095; --ink-5:#a9aeb2;
+  --paper:#f7f7f4; --surface:#ffffff; --wash:#efefe9; --rule:#dfdfd8; --rule-strong:#c6c6bd;
+  --cinnabar:#a8322d; --cinnabar-wash:#f4e7e6;
+  --font-ui:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Hiragino Sans GB','Microsoft YaHei','Helvetica Neue',Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Consolas,'Courier New',monospace;
+  --fs-xs:12px; --fs-sm:13px; --fs-base:14px; --fs-md:15px; --fs-lg:17px; --fs-xl:21px;
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px;
+  --r-1:2px; --r-2:3px; --shell-w:1120px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%}
+body{background:var(--paper);color:var(--ink);font-family:var(--font-ui);font-size:var(--fs-base);line-height:1.7;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+.num{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
+.hint{color:var(--ink-3);font-size:var(--fs-xs)}
+.chip{display:inline-block;font-size:var(--fs-xs);line-height:18px;padding:0 5px;border:1px solid var(--rule-strong);border-radius:var(--r-1);background:var(--surface);color:var(--ink);vertical-align:1px;white-space:nowrap}
+
+/* ── 顶栏：与 App.vue 保持一致 ── */
+.app-header{display:flex;align-items:baseline;gap:var(--sp-5);flex-wrap:wrap;border-bottom:1px solid var(--rule);background:var(--surface);padding:var(--sp-3) var(--sp-5);position:sticky;top:0;z-index:20}
+.brand{display:flex;align-items:baseline;gap:var(--sp-3);white-space:nowrap}
+.brand-title{font-size:var(--fs-lg);font-weight:600;letter-spacing:.02em}
+.brand-sub{font-size:var(--fs-xs);color:var(--ink-3);padding-left:var(--sp-3);border-left:1px solid var(--rule)}
+.account{margin-left:auto;display:flex;align-items:center;gap:var(--sp-4)}
+.who{font:inherit;font-size:var(--fs-xs);display:inline-flex;align-items:center;gap:6px;padding:1px 8px;border:1px solid var(--rule);border-radius:var(--r-1);background:var(--surface);color:var(--ink-2);white-space:nowrap}
+.logout{font-size:var(--fs-xs);color:var(--ink-3);text-decoration:none;white-space:nowrap}
+.logout:hover{color:var(--ink)}
+.who-dot{width:6px;height:6px;border-radius:50%;background:var(--ink)}
+
+/* ── 外壳 ── */
+.shell{max-width:var(--shell-w);width:100%;margin:0 auto;padding:var(--sp-5) var(--sp-5) var(--sp-3)}
+.admin-title{display:flex;align-items:baseline;gap:var(--sp-3);padding-bottom:var(--sp-3);border-bottom:1px solid var(--rule);margin-bottom:var(--sp-4)}
+.admin-title b{font-size:var(--fs-lg);font-weight:600}
+.admin-title span{font-size:var(--fs-xs);color:var(--ink-3)}
+.grid{display:grid;grid-template-columns:168px minmax(0,1fr);gap:var(--sp-5);align-items:start}
+
+/* ── 侧栏 ── */
+.side{position:sticky;top:76px}
+.side-title{font-size:var(--fs-xs);color:var(--ink-3);letter-spacing:.08em;padding:0 var(--sp-3) var(--sp-2)}
+.side button{display:flex;align-items:baseline;gap:var(--sp-2);width:100%;text-align:left;border:0;border-left:2px solid transparent;background:transparent;padding:6px var(--sp-3);font-size:var(--fs-sm);color:var(--ink-3);cursor:pointer}
+.side button:hover{background:var(--wash);color:var(--ink)}
+.side button.active{border-left-color:var(--ink);background:var(--wash);color:var(--ink);font-weight:600}
+.side .idx{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--ink-4);width:14px;flex:none}
+.side button.active .idx{color:var(--ink-2)}
+.side-note{margin:var(--sp-5) var(--sp-3) 0;padding-top:var(--sp-3);border-top:1px solid var(--rule);font-size:var(--fs-xs);line-height:1.8;color:var(--ink-3)}
+
+/* ── 纸页 ── */
+.panel{display:none;background:var(--surface);border:1px solid var(--rule);border-radius:var(--r-2)}
+.panel.active{display:block}
+.panel-head{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap;padding:var(--sp-3) var(--sp-4);border-bottom:1px solid var(--rule)}
+.panel-head b{font-size:var(--fs-lg);font-weight:600}
+.tools{margin-left:auto;display:flex;gap:var(--sp-2)}
+.btn{font:inherit;font-size:var(--fs-xs);line-height:22px;padding:2px 10px;border:1px solid var(--rule-strong);border-radius:var(--r-2);background:var(--surface);color:var(--ink);cursor:pointer;white-space:nowrap}
+.btn:hover{background:var(--wash);border-color:var(--ink-3)}
+.btn-solid{background:var(--ink);border-color:var(--ink);color:#fff}
+.btn-solid:hover{background:#000;border-color:#000}
+.btn-danger{color:var(--cinnabar);border-color:transparent;background:transparent;padding:2px 4px}
+.btn-danger:hover{background:var(--cinnabar-wash);border-color:var(--cinnabar-wash)}
+.btn:disabled,.btn:disabled:hover{color:var(--ink-5);border-color:var(--rule);background:var(--surface);cursor:not-allowed}
+.btn-danger:disabled,.btn-danger:disabled:hover{color:var(--ink-5);border-color:transparent;background:transparent}
+.panel-body{padding:var(--sp-4)}
+
+/* ── 页边批注 ── */
+.note{display:flex;gap:var(--sp-3);background:var(--wash);border-left:3px solid var(--ink);border-radius:var(--r-2);padding:var(--sp-3) var(--sp-4);font-size:var(--fs-sm);line-height:1.8;color:var(--ink-2)}
+.note.risk{border-left-color:var(--cinnabar)}
+.note-label{flex:none;font-size:var(--fs-xs);font-weight:600;letter-spacing:.08em;border:1px solid var(--rule-strong);border-radius:var(--r-1);background:var(--surface);color:var(--ink);height:20px;line-height:18px;padding:0 5px}
+.note.risk .note-label{color:var(--cinnabar);border-color:var(--cinnabar)}
+.mt{margin-top:var(--sp-3)}
+.mb{margin-bottom:var(--sp-4)}
+
+/* ── 表格：细横线、无竖线、表头淡墨底 ── */
+.table-wrap{overflow-x:auto;border:1px solid var(--rule);border-radius:var(--r-2)}
+table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
+th{background:var(--wash);text-align:left;font-weight:600;letter-spacing:.02em;padding:7px var(--sp-3);border-bottom:1px solid var(--rule);white-space:nowrap}
+td{padding:8px var(--sp-3);border-bottom:1px solid var(--rule);vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+tbody tr:hover td{background:var(--wash)}
+.actions{display:flex;gap:var(--sp-2);align-items:center;white-space:nowrap}
+.actions .sep{width:1px;height:12px;background:var(--rule);flex:none}
+
+/* ── 筛选行 ── */
+.filters{display:flex;gap:var(--sp-3);align-items:center;flex-wrap:wrap;margin-bottom:var(--sp-3)}
+.filters label{font-size:var(--fs-xs);color:var(--ink-3)}
+.filters select,.filters input{font:inherit;font-size:var(--fs-xs);padding:3px 8px;height:28px;border:1px solid var(--ink-4);border-radius:var(--r-2);background:var(--surface);min-width:110px}
+.filters input{min-width:190px}
+
+/* ── 统计卡 ── */
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-3);margin-bottom:var(--sp-4)}
+.kpi{border:1px solid var(--rule);border-radius:var(--r-2);padding:var(--sp-3) var(--sp-4);background:var(--surface)}
+.kpi .k{font-size:var(--fs-xs);color:var(--ink-3)}
+.kpi .v{font-size:var(--fs-xl);font-weight:600;line-height:1.4;margin-top:2px}
+.kpi .s{font-size:var(--fs-xs);color:var(--ink-3)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-4)}
+h4{font-size:var(--fs-base);font-weight:600;margin:var(--sp-2) 0 var(--sp-3);padding-bottom:var(--sp-2);border-bottom:1px solid var(--rule)}
+.subhead{margin-top:0;display:flex;align-items:baseline;gap:var(--sp-2)}
+.subhead.mt-lg{margin-top:var(--sp-5)}
+.subcount{font-size:var(--fs-xs);color:var(--ink-3);font-weight:400}
+
+/* ── 条形（纯 CSS，数字等宽） ── */
+.bar-row{display:grid;grid-template-columns:76px 1fr 68px;align-items:center;gap:var(--sp-3);margin-bottom:var(--sp-2);font-size:var(--fs-xs)}
+.bar-row .bar{height:10px;background:var(--wash);border:1px solid var(--rule);border-radius:var(--r-1);overflow:hidden}
+.bar-row .bar i{display:block;height:100%;background:var(--ink);font-style:normal}
+.bar-row .bar i.soft{background:var(--ink-4)}
+.bar-row .val{text-align:right;color:var(--ink-2)}
+.spark{display:flex;align-items:flex-end;gap:6px;height:88px;border-bottom:1px solid var(--rule);padding-bottom:0;margin-top:var(--sp-2)}
+.spark div{flex:1;background:var(--ink);border-radius:var(--r-1) var(--r-1) 0 0;min-height:2px;position:relative}
+.spark div.soft{background:var(--ink-4)}
+.spark-labels{display:flex;gap:6px;margin-top:var(--sp-1);font-size:var(--fs-xs);color:var(--ink-3)}
+.spark-labels span{flex:1;text-align:center}
+
+/* ── 进度条 ── */
+.progress{height:10px;background:var(--wash);border:1px solid var(--rule);border-radius:var(--r-1);overflow:hidden;margin:var(--sp-2) 0}
+.progress i{display:block;height:100%;background:var(--ink)}
+.progress i.hot{background:var(--cinnabar)}
+
+/* ── 弹层（静态设计稿，点击按钮可开合） ── */
+.mask{position:fixed;inset:0;background:rgba(22,24,26,.28);display:none;align-items:center;justify-content:center;z-index:50;padding:var(--sp-4)}
+.mask.open{display:flex}
+.dialog{background:var(--surface);border:1px solid var(--rule-strong);border-radius:var(--r-2);width:min(440px,94vw);box-shadow:0 2px 8px rgba(22,24,26,.1)}
+.dialog h3{margin:0;padding:var(--sp-3) var(--sp-4);border-bottom:1px solid var(--rule);font-size:var(--fs-md);font-weight:600}
+.dialog .dbody{padding:var(--sp-4)}
+.dialog .dfoot{display:flex;justify-content:flex-end;gap:var(--sp-2);padding:var(--sp-3) var(--sp-4);border-top:1px solid var(--rule)}
+.field{margin-bottom:var(--sp-3)}
+.field label{display:block;font-size:var(--fs-xs);color:var(--ink-3);margin-bottom:var(--sp-1)}
+.field input,.field select,.field textarea{width:100%;font:inherit;font-size:var(--fs-sm);padding:5px 8px;border:1px solid var(--ink-4);border-radius:var(--r-2);background:var(--surface);height:32px}
+.field textarea{height:auto;min-height:76px;resize:vertical;line-height:1.6}
+.field-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 var(--sp-3)}
+.dialog .dbody.scroll{max-height:62vh;overflow:auto}
+.clamp{display:block;max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag-mini{display:inline-block;font-size:var(--fs-xs);line-height:17px;padding:0 4px;margin:0 3px 2px 0;border:1px solid var(--rule);border-radius:var(--r-1);background:var(--wash);color:var(--ink-2)}
+
+/* ── 页脚免责 ── */
+.app-footer{max-width:var(--shell-w);width:100%;margin:0 auto;padding:0 var(--sp-5) var(--sp-5)}
+.foot-note{display:flex;align-items:baseline;gap:var(--sp-3);background:var(--wash);border-left:3px solid var(--ink);border-radius:var(--r-2);padding:var(--sp-4)}
+.foot-note .chip{flex:none;font-weight:600;letter-spacing:.08em}
+.foot-note p{margin:0;font-size:var(--fs-sm);line-height:1.8;color:var(--ink)}
+code{font-family:var(--font-mono);background:var(--wash);padding:1px 4px;border-radius:var(--r-1);font-size:.92em}
+.toast{position:fixed;right:var(--sp-5);bottom:var(--sp-5);background:var(--surface);border:1px solid var(--rule-strong);border-left:3px solid var(--ink);border-radius:var(--r-2);padding:var(--sp-2) var(--sp-3);font-size:var(--fs-xs);opacity:0;transform:translateY(6px);transition:opacity .15s,transform .15s;pointer-events:none;z-index:80}
+.toast.show{opacity:1;transform:none}
+
+@media(max-width:820px){
+  .grid{grid-template-columns:1fr}
+  .side{position:static;display:flex;gap:var(--sp-1);flex-wrap:wrap;border-bottom:1px solid var(--rule);padding-bottom:var(--sp-2)}
+  .side-title,.side-note{display:none}
+  .side button{width:auto;border-left:0;border-bottom:2px solid transparent;padding:4px var(--sp-2)}
+  .side button.active{border-left:0;border-bottom-color:var(--ink);background:transparent}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .two{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<header class="app-header">
+  <div class="brand">
+    <span class="brand-title">乐宇法宝</span>
+    <span class="brand-sub">法条检索 + 结构化分析 · 本地推理</span>
+  </div>
+  <div class="account">
+    <span class="who"><span class="who-dot"></span>管理员</span>
+    <a href="#" class="logout">退出</a>
+  </div>
+</header>
+
+<div class="shell">
+  <div class="admin-title">
+    <b>管理端</b>
+    <span>当前管理员：admin</span>
+  </div>
+
+  <div class="grid">
+    <aside class="side">
+      <div class="side-title">管　理</div>
+      <button class="active" data-page="overview"><span class="idx">一</span>全局统计</button>
+      <button data-page="users"><span class="idx">二</span>用户管理</button>
+      <button data-page="reports"><span class="idx">三</span>报告治理</button>
+      <button data-page="audit"><span class="idx">四</span>审计日志</button>
+      <button data-page="quota"><span class="idx">五</span>额度与模型</button>
+      <button data-page="health"><span class="idx">六</span>服务健康</button>
+      <button data-page="norms"><span class="idx">七</span>法条库治理</button>
+    </aside>
+
+    <main>
+      <!-- 一、全局统计 -->
+      <section class="panel active" id="p-overview">
+        <div class="panel-head">
+          <b>全局统计</b>
+          <div class="tools">
+            <select aria-label="时间范围" style="font-size:12px;padding:3px 8px;border:1px solid var(--ink-4);border-radius:3px;background:#fff"><option>近 30 天</option><option>近 7 天</option><option>全部</option></select>
+            <button class="btn" data-toast>刷新</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="kpis">
+            <div class="kpi"><div class="k">报告总数</div><div class="v num">84</div><div class="s">含历史归档</div></div>
+            <div class="kpi"><div class="k">在册用户</div><div class="v num">2</div><div class="s">启用 2 · 停用 0</div></div>
+            <div class="kpi"><div class="k">门槛通过率</div><div class="v num">81.0%</div><div class="s">68 / 84 份</div></div>
+            <div class="kpi"><div class="k">今日云端额度</div><div class="v num">13<span style="font-size:14px;color:var(--ink-3)"> / 30</span></div><div class="s">未熔断</div></div>
+          </div>
+
+          <div class="two">
+            <div>
+              <h4>近 7 日报告量</h4>
+              <div class="spark" aria-label="近七日报告量柱状图">
+                <div style="height:24%"></div><div style="height:42%"></div><div style="height:31%"></div>
+                <div style="height:68%"></div><div style="height:55%"></div><div class="soft" style="height:88%"></div><div style="height:36%"></div>
+              </div>
+              <div class="spark-labels"><span>11</span><span>12</span><span>13</span><span>14</span><span>15</span><span>16</span><span>17</span></div>
+              <p class="hint mt">11/16 峰值 21 份；核显单实例，同时提交会排队。</p>
+            </div>
+            <div>
+              <h4>模式分布</h4>
+              <div class="bar-row"><span>民事</span><span class="bar"><i style="width:72.6%"></i></span><span class="val num">61 · 72.6%</span></div>
+              <div class="bar-row"><span>刑事</span><span class="bar"><i class="soft" style="width:27.4%"></i></span><span class="val num">23 · 27.4%</span></div>
+              <h4 class="mt">用户使用量</h4>
+              <div class="bar-row"><span>admin</span><span class="bar"><i style="width:100%"></i></span><span class="val num">58 份</span></div>
+              <div class="bar-row"><span>zhangsan</span><span class="bar"><i class="soft" style="width:45%"></i></span><span class="val num">26 份</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 二、用户管理 -->
+      <section class="panel" id="p-users">
+        <div class="panel-head">
+          <b>用户管理</b>
+          <div class="tools">
+            <button class="btn btn-solid" id="open-create">新增用户</button>
+            <button class="btn" data-toast>刷新</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <h4 class="subhead">管理员 <span class="num subcount">1</span></h4>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>用户名</th><th>显示名</th><th>状态</th><th>创建时间</th><th>最近更新</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td class="num">admin</td><td>管理员</td>
+                  <td>启用</td><td class="num">2026-11-17 13:09</td><td class="num">2026-11-17 21:40</td>
+                  <td><div class="actions" style="justify-content:flex-end">
+                    <button class="btn" data-toast>改密</button><span class="sep"></span>
+                    <button class="btn" disabled title="不能禁用自己">降为用户</button><span class="sep"></span>
+                    <button class="btn btn-danger" disabled title="不能删除自己">删除</button>
+                  </div></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h4 class="subhead mt-lg">用户 <span class="num subcount">2</span></h4>
+          <div class="filters">
+            <label>状态</label>
+            <select aria-label="状态筛选"><option>全部</option><option>启用</option><option>停用</option></select>
+            <input type="search" placeholder="搜索用户名 / 显示名" aria-label="搜索用户">
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>用户名</th><th>显示名</th><th>状态</th><th>创建时间</th><th>最近更新</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td class="num">zhangsan</td><td>张三</td>
+                  <td>启用</td><td class="num">2026-11-16 10:42</td><td class="num">2026-11-16 10:42</td>
+                  <td><div class="actions" style="justify-content:flex-end">
+                    <button class="btn" data-toast>改密</button><span class="sep"></span>
+                    <button class="btn" data-toast>升为管理员</button><span class="sep"></span>
+                    <button class="btn" data-toast>禁用</button><span class="sep"></span>
+                    <button class="btn btn-danger" data-toast>删除</button>
+                  </div></td>
+                </tr>
+                <tr>
+                  <td class="num">lisi</td><td>李四</td>
+                  <td><span class="chip" style="color:var(--ink-3)">停用</span></td><td class="num">2026-11-15 09:18</td><td class="num">2026-11-16 14:05</td>
+                  <td><div class="actions" style="justify-content:flex-end">
+                    <button class="btn" data-toast>改密</button><span class="sep"></span>
+                    <button class="btn" data-toast>升为管理员</button><span class="sep"></span>
+                    <button class="btn" data-toast>启用</button><span class="sep"></span>
+                    <button class="btn btn-danger" data-toast>删除</button>
+                  </div></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 三、报告治理 -->
+      <section class="panel" id="p-reports">
+        <div class="panel-head">
+          <b>报告治理</b>
+          <div class="tools"><button class="btn" data-toast>刷新</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="filters">
+            <label>归属人</label><select aria-label="归属人筛选"><option>全部</option><option>admin</option><option>zhangsan</option></select>
+            <label>模式</label><select aria-label="模式筛选"><option>全部</option><option>民事</option><option>刑事</option></select>
+            <label>状态</label><select aria-label="状态筛选"><option>正常</option><option>已删除</option><option>全部</option></select>
+            <input type="search" placeholder="搜索报告名 / 标题" aria-label="搜索报告">
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>报告名</th><th>归属人</th><th>模式</th><th>门槛</th><th>创建时间</th><th>状态</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td class="num">2026-11-17-civil-0913</td><td class="num">admin</td><td>民事</td><td><span class="chip">通过</span></td><td class="num">11-17 09:13</td><td>正常</td>
+                  <td><div class="actions" style="justify-content:flex-end"><button class="btn" data-toast>查看</button><span class="sep"></span><button class="btn" data-toast>改归属</button><span class="sep"></span><button class="btn btn-danger" data-toast>删除</button></div></td>
+                </tr>
+                <tr>
+                  <td class="num">2026-11-16-crim-2041</td><td class="num">zhangsan</td><td>刑事</td><td><span class="chip" style="color:var(--cinnabar);border-color:var(--cinnabar)">未过</span></td><td class="num">11-16 20:41</td><td>正常</td>
+                  <td><div class="actions" style="justify-content:flex-end"><button class="btn" data-toast>查看</button><span class="sep"></span><button class="btn" data-toast>改归属</button><span class="sep"></span><button class="btn btn-danger" data-toast>删除</button></div></td>
+                </tr>
+                <tr>
+                  <td class="num">2026-11-16-civil-1530</td><td class="num">admin</td><td>民事</td><td><span class="chip">通过</span></td><td class="num">11-16 15:30</td>
+                  <td><span class="chip" style="color:var(--cinnabar);border-color:var(--cinnabar)">已删除</span></td>
+                  <td><div class="actions" style="justify-content:flex-end"><button class="btn" data-toast>查看</button><span class="sep"></span><button class="btn" data-toast>恢复</button></div></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 四、审计日志 -->
+      <section class="panel" id="p-audit">
+        <div class="panel-head">
+          <b>审计日志</b>
+          <div class="tools"><button class="btn" data-toast>刷新</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="filters">
+            <label>用户</label><select aria-label="用户筛选"><option>全部</option><option>admin</option><option>zhangsan</option></select>
+            <label>动作</label><select aria-label="动作筛选"><option>全部</option><option>提交分析</option><option>登录</option><option>删除报告</option></select>
+            <label>日期</label><input type="date" aria-label="日期筛选" style="min-width:150px">
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>时间</th><th>用户</th><th>动作</th><th>对象</th><th>耗时</th><th>token</th><th>结果</th></tr></thead>
+              <tbody>
+                <tr><td class="num">11-17 13:09:22</td><td class="num">admin</td><td>登录</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td><span class="chip">成功</span></td></tr>
+                <tr><td class="num">11-17 09:13:41</td><td class="num">admin</td><td>提交分析</td><td class="num">civil-0913</td><td class="num">47.2 s</td><td class="num">1536</td><td><span class="chip">通过</span></td></tr>
+                <tr><td class="num">11-16 20:41:08</td><td class="num">zhangsan</td><td>提交分析</td><td class="num">crim-2041</td><td class="num">38.6 s</td><td class="num">768</td><td><span class="chip" style="color:var(--cinnabar);border-color:var(--cinnabar)">未过门槛</span></td></tr>
+                <tr><td class="num">11-16 15:33:50</td><td class="num">admin</td><td>删除报告</td><td class="num">civil-1530</td><td class="num">—</td><td class="num">—</td><td><span class="chip">软删除</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 五、额度与模型 -->
+      <section class="panel" id="p-quota">
+        <div class="panel-head">
+          <b>额度与模型</b>
+          <div class="tools"><button class="btn" data-toast>刷新</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="two">
+            <div>
+              <h4>今日额度</h4>
+              <p style="margin:0;font-size:var(--fs-md)"><span class="num" style="font-size:var(--fs-xl);font-weight:600">13</span> <span class="hint">/ 30 次</span></p>
+              <div class="progress"><i style="width:26%"></i></div>
+              <div class="hint" style="display:flex;justify-content:space-between"><span>剩余 37 次</span><span>次日 00:00 自动复位</span></div>
+              <div class="kpis mt" style="grid-template-columns:1fr 1fr">
+                <div class="kpi"><div class="k">熔断状态</div><div class="v" style="font-size:var(--fs-base)">未触发</div></div>
+                <div class="kpi"><div class="k">限流阈值</div><div class="v num" style="font-size:var(--fs-base)">50 / 日</div></div>
+              </div>
+            </div>
+            <div>
+              <h4>云端连通</h4>
+              <div class="table-wrap">
+                <table><tbody>
+                  <tr><td style="color:var(--ink-3);width:110px">供应商</td><td>DeepSeek</td></tr>
+                  <tr><td style="color:var(--ink-3)">连通</td><td><span class="chip">正常</span></td></tr>
+                  <tr><td style="color:var(--ink-3)">可用档位</td><td>快档 / 强档</td></tr>
+                  <tr><td style="color:var(--ink-3)">自带 Key</td><td>未开放</td></tr>
+                  <tr><td style="color:var(--ink-3)">平均耗时</td><td class="num">约 47 s</td></tr>
+                </tbody></table>
+              </div>
+            </div>
+          </div>
+          <h4 class="mt">模型档位</h4>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>档位</th><th>模型</th><th>单次上限</th><th>适用</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td>本地</td><td class="num">qwen2.5:7b</td><td class="num">2048 token</td><td>默认，免费、不限次</td><td><span class="chip">默认</span></td></tr>
+                <tr><td>快档</td><td class="num">deepseek-chat</td><td class="num">2500 token</td><td>日常问答</td><td><span class="chip">开放</span></td></tr>
+                <tr><td>强档</td><td class="num">deepseek-reasoner</td><td class="num">5000 token</td><td>复杂争议</td><td><span class="chip">开放</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 六、服务健康 -->
+      <section class="panel" id="p-health">
+        <div class="panel-head">
+          <b>服务健康</b>
+          <div class="tools"><button class="btn" data-toast>刷新</button></div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>服务</th><th>地址</th><th>状态</th><th>说明</th></tr></thead>
+              <tbody>
+                <tr><td>网关</td><td class="num">127.0.0.1:8080</td><td><span class="chip">正常</span></td><td>前端静态资源由网关托管</td></tr>
+                <tr><td>分析内核</td><td class="num">127.0.0.1:8000</td><td><span class="chip">正常</span></td><td>Python / FastAPI</td></tr>
+                <tr><td>Ollama</td><td class="num">127.0.0.1:11434</td><td><span class="chip" style="color:var(--cinnabar);border-color:var(--cinnabar)">连不上</span></td><td>本地模型不可用，云端档位不受影响</td></tr>
+                <tr><td>法条库 · 民事</td><td class="num">1240 条</td><td><span class="chip">已加载</span></td><td>门槛 0.42</td></tr>
+                <tr><td>法条库 · 刑事</td><td class="num">468 条</td><td><span class="chip">已加载</span></td><td>门槛 0.38</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+      <!-- 七、法条库治理 -->
+      <section class="panel" id="p-norms">
+        <div class="panel-head">
+          <b>法条库治理</b>
+          <div class="tools">
+            <button class="btn btn-solid" id="open-add-norm">新增法条</button>
+            <button class="btn" data-toast>刷新</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="kpis" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+            <div class="kpi"><div class="k">民事库</div><div class="v num">1271</div></div>
+            <div class="kpi"><div class="k">刑事库</div><div class="v num">468</div></div>
+            <div class="kpi"><div class="k">程序库</div><div class="v num">1</div></div>
+          </div>
+
+          <div class="filters">
+            <label>模式</label>
+            <select id="norm-mode" aria-label="模式筛选"><option value="">全部</option><option value="民事">民事</option><option value="刑事">刑事</option><option value="程序">程序</option></select>
+            <label>状态</label>
+            <select aria-label="状态筛选"><option>全部</option><option>生效</option><option>已废止</option></select>
+            <input type="search" id="norm-q" placeholder="条文号 / 关键词 / 标签" aria-label="搜索法条">
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>条号</th><th>法规</th><th>正文</th><th>标签</th><th>状态</th><th>生效日</th><th style="text-align:right">操作</th></tr></thead>
+              <tbody id="norm-rows">
+                <tr data-mode="民事">
+                  <td class="num">民法典 667</td><td>中华人民共和国民法典</td>
+                  <td><span class="clamp" title="借款合同是借款人向贷款人借款，到期返还借款并支付利息的合同。">借款合同是借款人向贷款人借款，到期返还借款并支付利息的合同。</span></td>
+                  <td><span class="tag-mini">借款合同</span><span class="tag-mini">合同成立</span></td>
+                  <td><span class="chip">生效</span></td><td class="num">2021-01-01</td>
+                  <td><div class="actions" style="justify-content:flex-end"><button class="btn" data-toast>查看</button><span class="sep"></span><button class="btn btn-danger norm-del" data-no="民法典第六百六十七条">删除</button></div></td>
+                </tr>
+                <tr data-mode="民事">
+                  <td class="num">民法典 668</td><td>中华人民共和国民法典</td>
+                  <td><span class="clamp" title="借款合同应当采用书面形式，但是自然人之间借款另有约定的除外。">借款合同应当采用书面形式，但是自然人之间借款另有约定的除外……</span></td>
+                  <td><span class="tag-mini">借款合同</span><span class="tag-mini">书面形式</span></td>
+                  <td><span class="chip">生效</span></td><td class="num">2021-01-01</td>
+                  <td><div class="actions" style="justify-content:flex-end"><button class="btn" data-toast>查看</button><span class="sep"></span><button class="btn btn-danger norm-del" data-no="民法典第六百六十八条">删除</button></div></td>
+                </tr>
+                <tr data-mode="刑事">
+                  <td class="num">刑法 133</td><td>中华人民共和国刑法</td>
+                  <td><span class="clamp" title="违反交通运输管理法规，因而发生重大事故，致人重伤、死亡或者使公私财产遭受重大损失的……">违反交通运输管理法规，因而发生重大事故，致人重伤、死亡……</span></td>
+                  <td><span class="tag-mini">交通肇事</span><span class="tag-mini">车祸</span><span class="tag-mini">撞死人</span></td>
+                  <td><span class="chip">生效</span></td><td class="num">2021-03-01</td>
+                  <td><div class="actions" style="justify-content:flex-end"><button class="btn" data-toast>查看</button><span class="sep"></span><button class="btn btn-danger norm-del" data-no="刑法第一百三十三条">删除</button></div></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<footer class="app-footer">
+  <div class="foot-note">
+    <span class="chip">免责</span>
+    <p>本系统基于单方陈述与有限材料自动生成，仅供参考，不构成法律意见，亦不替代执业律师的个案审查。系统会拒绝回答法条库未覆盖的问题，但回答正确性仍受模型能力限制，请务必核对引用的法条原文。</p>
+  </div>
+</footer>
+
+<!-- 新增用户弹层：与 App.vue 解锁框同一语法（方角、细线、墨色主按钮） -->
+<div class="mask" id="mask-create">
+  <div class="dialog" role="dialog" aria-label="新增用户">
+    <h3>新增用户</h3>
+    <div class="dbody">
+      <div class="field"><label>用户名（登录名）</label><input placeholder="小写字母 / 数字 / 下划线"></div>
+      <div class="field"><label>显示名</label><input placeholder="如：张三"></div>
+      <div class="field"><label>角色</label><select><option>用户</option><option>管理员</option></select></div>
+      <div class="field"><label>初始口令</label><input type="password" placeholder="由管理员生成并单独分发"></div>
+      <p class="hint" style="margin:0">口令只在创建时展示一次；注册不开放，账号一律由管理员分发。</p>
+    </div>
+    <div class="dfoot"><button class="btn" data-close>取消</button><button class="btn btn-solid" data-close data-toast>创建</button></div>
+  </div>
+</div>
+
+<!-- 新增法条弹层：字段与 articles.jsonl 契约一致 -->
+<div class="mask" id="mask-add-norm">
+  <div class="dialog" role="dialog" aria-label="新增法条">
+    <h3>新增法条</h3>
+    <div class="dbody scroll">
+      <div class="field-grid">
+        <div class="field"><label>模式</label><select id="f-mode"><option value="民事">民事</option><option value="刑事">刑事</option><option value="程序">程序</option></select></div>
+        <div class="field"><label>条号（如 第六百六十七条）</label><input id="f-no" placeholder="第六百六十七条"></div>
+      </div>
+      <div class="field"><label>法规全称</label><input id="f-law" placeholder="中华人民共和国民法典"></div>
+      <div class="field-grid">
+        <div class="field"><label>简称</label><input id="f-short" placeholder="民法典"></div>
+        <div class="field"><label>编号 num</label><input id="f-num" placeholder="667"></div>
+      </div>
+      <div class="field"><label>正文</label><textarea id="f-text" placeholder="法条原文，逐字录入"></textarea></div>
+      <div class="field"><label>标签（逗号分隔，含口语词）</label><input id="f-tags" placeholder="借款合同, 合同成立, 车祸, 撞死人"></div>
+      <div class="field-grid">
+        <div class="field"><label>层级</label><select id="f-hierarchy"><option>法律</option><option>司法解释</option><option>行政法规</option><option>部门规章</option></select></div>
+        <div class="field"><label>生效日</label><input id="f-date" placeholder="2021-01-01"></div>
+      </div>
+      <div class="field"><label>来源</label><input id="f-source" placeholder="新华社受权发布《……》全文"></div>
+      <p class="hint" style="margin:0">id 由系统按模式 + 编号生成；status 默认 effective。新增后需重建索引才会进入检索。</p>
+    </div>
+    <div class="dfoot"><button class="btn" data-close>取消</button><button class="btn btn-solid" id="confirm-add" data-close>确认新增</button></div>
+  </div>
+</div>
+
+<!-- 删除确认弹层：把"删一条 = 拒答一片"讲清楚 -->
+<div class="mask" id="mask-del-norm">
+  <div class="dialog" role="alertdialog" aria-label="删除法条确认">
+    <h3>删除法条</h3>
+    <div class="dbody">
+      <p style="margin:0 0 var(--sp-3)">即将删除：<b id="del-target"></b></p>
+      <div class="note risk">
+        <span class="note-label">影响</span>
+        <span>删除后该条不再参与检索，<b>只能靠它回答的问题将转为拒答</b>。已生成的报告正文不受影响，但历史引用会指向一条已不存在的法条。</span>
+      </div>
+      <p class="hint mt">此操作会写入管理端操作留痕（操作人、时间、条号）。删除不可在本页撤销，需从备份恢复。</p>
+    </div>
+    <div class="dfoot"><button class="btn" data-close>取消</button><button class="btn btn-solid" id="confirm-del" data-close style="background:var(--cinnabar);border-color:var(--cinnabar)">确认删除</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast">原型演示：该操作未接入后端</div>
+
+<script>
+(function(){
+  var side = document.querySelector('.side');
+  var panels = Array.prototype.slice.call(document.querySelectorAll('.panel'));
+  side.addEventListener('click', function(e){
+    var btn = e.target.closest('button[data-page]');
+    if(!btn) return;
+    Array.prototype.forEach.call(side.querySelectorAll('button'), function(b){ b.classList.remove('active'); });
+    btn.classList.add('active');
+    var id = 'p-' + btn.getAttribute('data-page');
+    panels.forEach(function(p){ p.classList.toggle('active', p.id === id); });
+    window.scrollTo({top:0, behavior:'smooth'});
+  });
+
+  var masks = [document.getElementById('mask-create'), document.getElementById('mask-add-norm'), document.getElementById('mask-del-norm')];
+  function closeAllMasks(){ masks.forEach(function(m){ m.classList.remove('open'); }); }
+  document.getElementById('open-create').addEventListener('click', function(){ masks[0].classList.add('open'); });
+  document.getElementById('open-add-norm').addEventListener('click', function(){ masks[1].classList.add('open'); });
+  masks.forEach(function(m){
+    m.addEventListener('click', function(e){ if(e.target === m || e.target.closest('[data-close]')) m.classList.remove('open'); });
+  });
+  document.addEventListener('keydown', function(e){ if(e.key === 'Escape') closeAllMasks(); });
+
+  var toast = document.getElementById('toast'), timer;
+  function showToast(msg){
+    clearTimeout(timer);
+    toast.textContent = msg;
+    toast.classList.add('show');
+    timer = setTimeout(function(){ toast.classList.remove('show'); }, 2200);
+  }
+  document.addEventListener('click', function(e){
+    var t = e.target.closest('[data-toast]');
+    if(!t) return;
+    showToast(t.getAttribute('data-toast') || '原型演示：该操作未接入后端');
+  });
+
+  // ── 法条库治理：筛选 / 新增 / 删除（纯前端原型，不改真实库文件）──
+  var rows = document.getElementById('norm-rows');
+  var fMode = document.getElementById('norm-mode');
+  var fQ = document.getElementById('norm-q');
+  function filterNorms(){
+    var m = fMode.value, q = fQ.value.trim().toLowerCase();
+    Array.prototype.forEach.call(rows.querySelectorAll('tr'), function(tr){
+      var okM = !m || tr.getAttribute('data-mode') === m;
+      var okQ = !q || tr.textContent.toLowerCase().indexOf(q) >= 0;
+      tr.style.display = okM && okQ ? '' : 'none';
+    });
+  }
+  fMode.addEventListener('change', filterNorms);
+  fQ.addEventListener('input', filterNorms);
+
+  var pendingDel = null;
+  rows.addEventListener('click', function(e){
+    var d = e.target.closest('.norm-del');
+    if(!d) return;
+    pendingDel = d.closest('tr');
+    document.getElementById('del-target').textContent = d.getAttribute('data-no');
+    masks[2].classList.add('open');
+  });
+  document.getElementById('confirm-del').addEventListener('click', function(){
+    if(!pendingDel) return;
+    pendingDel.remove(); pendingDel = null;
+    showToast('原型演示：法条已从列表移除，真实库文件未改动');
+  });
+
+  document.getElementById('confirm-add').addEventListener('click', function(){
+    var no = document.getElementById('f-no').value.trim();
+    var law = document.getElementById('f-law').value.trim();
+    var text = document.getElementById('f-text').value.trim();
+    if(!no || !law || !text){ showToast('条号、法规全称、正文为必填项'); return; }
+    var mode = document.getElementById('f-mode').value;
+    var tags = document.getElementById('f-tags').value.split(/[,，]/).map(function(s){return s.trim();}).filter(Boolean);
+    var tr = document.createElement('tr');
+    tr.setAttribute('data-mode', mode);
+    var tagHtml = tags.map(function(t){ var s=document.createElement('span'); s.className='tag-mini'; s.textContent=t; return s.outerHTML; }).join('');
+    var esc = function(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); };
+    tr.innerHTML =
+      '<td class="num">' + esc(law.replace('中华人民共和国','')) + ' ' + esc(no) + '</td>' +
+      '<td>' + esc(law) + '</td>' +
+      '<td><span class="clamp" title="' + esc(text) + '">' + esc(text) + '</span></td>' +
+      '<td>' + tagHtml + '</td>' +
+      '<td><span class="chip">生效</span></td>' +
+      '<td class="num">' + esc(document.getElementById('f-date').value.trim() || '—') + '</td>' +
+      '<td><div class="actions" style="justify-content:flex-end"><button class="btn" data-toast>查看</button><span class="sep"></span>' +
+      '<button class="btn btn-danger norm-del" data-no="' + esc(law + no) + '">删除</button></div></td>';
+    rows.insertBefore(tr, rows.firstChild);
+    document.getElementById('f-no').value = '';
+    document.getElementById('f-text').value = '';
+    document.getElementById('f-tags').value = '';
+    filterNorms();
+    showToast('原型演示：法条已加入列表，真实库文件未改动');
+  });
+})();
+</script>
+</body>
+</html>

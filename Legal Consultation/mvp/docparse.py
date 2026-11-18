@@ -134,6 +134,13 @@ def _extract_docx(path: Path) -> str:
                     "这个 .docx 里没有 word/document.xml，可能不是标准 Word 文件"
                     "（有些是 .doc 改名的，请另存为 .docx）。"
                 )
+            # 解压炸弹防护：16MB 的 docx 可能藏一个几百 MB 的 document.xml。
+            # 原始文件 api.py 已限 16MB，这里再给解压后的正文一个硬上限。
+            _MAX_XML = 64 * 1024 * 1024
+            info = z.getinfo("word/document.xml")
+            if info.file_size > _MAX_XML:
+                raise DocError(
+                    "这个 .docx 的正文异常巨大，可能是损坏或恶意文件，已拒绝解析。")
             xml = z.read("word/document.xml").decode("utf-8", errors="replace")
     except zipfile.BadZipFile as e:
         raise DocError(

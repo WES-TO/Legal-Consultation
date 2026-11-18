@@ -20,9 +20,13 @@ r"""法律咨询分析服务（FastAPI）。
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
+import os
 import re
 import statistics
+import tempfile
 import time
 from dataclasses import asdict
 from datetime import datetime
@@ -354,6 +358,24 @@ class AnalyseRequest(BaseModel):
     #   为 None（CLI、脚本、直连 Python）时审计里**不写 user 字段** ——
     #   "没有归属"与"归属为空"是两件事，前者才是旧报告的形态。
     user: str | None = Field(None, description="报告归属人（网关写入，客户端自填无效）")
+    # ★ 长文档模式：query 里装的是**整篇文书**而不是一句话。开启后检索改走
+    #   `Retriever.search_document`（分块联合召回），正文按 DOC_MAX_CHARS 截断送模型，
+    #   并把"截断了多少"写进报告。两条路的差别见 mvp/analyse.py 里那段注释。
+    document: bool = Field(False, description="把 query 当作整篇文书处理（长文档模式）")
+
+
+class ExtractRequest(BaseModel):
+    """上传解析的请求体。
+
+    ★ **为什么用 base64 装 JSON，而不是 multipart 文件上传**：
+      multipart 要多引一个 `python-multipart`，还要在网关新开一条"按字节流传"
+      的转发通道（现在的 AnalysisProxy 只会发 JSON 字符串）。而 base64 走的是
+      已有的那条路 —— **网关一行都不用改**，Python 侧也不用添依赖。
+      代价是载荷膨胀 33%，对一个判决书（几 MB）无所谓。
+    """
+
+    filename: str = Field(..., description="原文件名。**只用来取后缀选解析器**")
+    content_b64: str = Field(..., description="文件内容的 base64")
 
 
 def _norm_dto(n, score: float | None = None) -> dict[str, Any]:
@@ -443,12 +465,21 @@ def _result_dto(res: A.Result, query: str, mode, decision,
 def health():
     """自身 + Ollama 的健康状态。上层网关可以聚合这个和它自己的。"""
     h = llm.health()
+    cloud = llm.cloud_status()
     rets = _retrievers()
     return {
-        "ok": h["ok"],
+        # 只要有一条可用路径就算可用：本地 Ollama **或**已配置的云端。
+        # 两者都不可用时才 ok:false —— 否则"本地模型没装 / 隧道没开"会被前端
+        # 误判成"整个分析服务挂了"，把可用的云端档也一起挡掉。
+        "ok": h["ok"] or bool(cloud["ok"]),
         "ollama": {"ok": h["ok"], "host": config.OLLAMA_HOST,
                    "models": h["models"], "error": h["error"]},
-        "norms": {k: {"count": len(r.norms), "threshold": r.tuning.min_relevance}
+        # `laws` 是**从库里现算的覆盖范围**（每个模式的法规名去重），
+        # ★ 不写死在前端：界面原来那段"民法典全量 + 劳动合同法 + 民间借贷规定"
+        #   是硬编码的字符串，库里加一部法它就变成假话，而且**没有人会发现**。
+        "norms": {k: {"count": len(r.norms),
+                      "threshold": r.tuning.min_relevance,
+                      "laws": sorted({n.law for n in r.norms if n.law})}
                   for k, r in rets.items()},
         "model": config.MODEL,
         "num_predict": config.NUM_PREDICT,
@@ -463,7 +494,7 @@ def health():
         },
         # 云侧状态。**只报配置，不探测网络** —— 没配 key 时联网也只会拿一个 401，
         # 而"没配 key"和"网络不通"对用户是两件事，混报会让人去查网络。
-        "cloud": llm.cloud_status(),
+        "cloud": cloud,
         # 额度状态给系统状态页看："今天还能问几次"是用户该知道的事 ——
         # 撞上 429 才知道，体验上等于系统坏了。
         "quota": _quota_state(),
@@ -523,6 +554,99 @@ def search(req: AnalyseRequest):
     }
 
 
+# ──────────────────────────────────────────────────────────────────────────
+# 上传解析：把 PDF/Word 变成正文，**不调模型**
+# ──────────────────────────────────────────────────────────────────────────
+# ★ 为什么单独一个端点，而不是"上传即分析"：解析和推理是两件事，代价也差两个数量级
+#   （解析零点几秒、推理几十秒）。分成两步之后，用户能在**花掉一次模型调用之前**
+#   看到"这份文件到底读出来多少字、有没有被截断"—— 扫描件读不出文字时，
+#   这一点是唯一能提前发现问题的机会。
+# ★ 也不用 SSE：这一步本来就是秒回，没有"进度"可言。
+EXTRACT_MAX_BYTES = 16 * 1024 * 1024      # 单文件上限。判决书/合同几 MB，16MB 足够
+# 正文上限。⚠️ 不是给模型看的（模型只吃 DOC_MAX_CHARS=4000），而是**给审计和报告兜底**：
+# 审计里 query 记的是全文，不限的话一条 20 万字的记录会把 audit.jsonl 撑爆。
+EXTRACT_MAX_CHARS = 20000
+
+
+@app.post("/api/v1/extract")
+def extract_document(req: ExtractRequest):
+    """解析上传的文档，返回**清洗后**的正文。失败一律给可操作的提示。"""
+    from mvp import docparse
+
+    suffix = Path(req.filename or "").suffix.lower()
+    # 先按后缀把话说清楚再动手 —— docparse 对不支持的格式本来就是这么设计的
+    if suffix in docparse.KNOWN_UNSUPPORTED:
+        return JSONResponse(status_code=400, content={
+            "error": "UNSUPPORTED_FORMAT",
+            "message": docparse.KNOWN_UNSUPPORTED[suffix]})
+    if suffix not in docparse.SUPPORTED:
+        return JSONResponse(status_code=400, content={
+            "error": "UNSUPPORTED_FORMAT",
+            "message": f"支持的文件类型：{'、'.join(sorted(docparse.SUPPORTED))}。"
+                       f"你给的是「{suffix or '无后缀'}」。"})
+
+    try:
+        raw = base64.b64decode(req.content_b64, validate=True)
+    except (binascii.Error, ValueError):
+        return JSONResponse(status_code=400, content={
+            "error": "BAD_UPLOAD",
+            "message": "文件内容不是合法的 base64，可能是传输中被截断了。重试一次。"})
+    if not raw:
+        return JSONResponse(status_code=400, content={
+            "error": "BAD_UPLOAD", "message": "文件是空的。"})
+    if len(raw) > EXTRACT_MAX_BYTES:
+        return JSONResponse(status_code=413, content={
+            "error": "TOO_LARGE",
+            "message": f"文件 {len(raw) / 1048576:.1f} MB，超过上限 "
+                       f"{EXTRACT_MAX_BYTES // 1048576} MB。"
+                       "判决书/合同通常远小于这个数 —— 若确实是扫描件，"
+                       "可以只截取相关章节再上传。"})
+
+    # docparse 收的是路径（它要按后缀选解析器、PDF 还要分页），所以落一个临时文件。
+    # ⚠️ 后缀**必须取自上面校验过的那个**，不能让调用方用别的字段左右路径。
+    fd, tmp_name = tempfile.mkstemp(suffix=suffix, prefix="legal-upload-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+        try:
+            d = docparse.extract(tmp_name)
+        except docparse.DocError as e:
+            # DocError 的消息本来就是写给用户看的（"这个 .docx 里没有 word/document.xml…"）
+            # ⚠️ 用 **400 而不是 422**：本项目的 422 被占用了，它专门表示
+            #   "法条库未覆盖"（红线 2），而 client.ts 的 post() 见到 422 就按
+            #   NotCoveredPayload 解析。这里若也返 422，"这个 PDF 读不出来"
+            #   会在界面上显示成"法条库没覆盖这个问题"——两个完全不同的意思。
+            return JSONResponse(status_code=400, content={
+                "error": "PARSE_FAILED", "message": str(e)})
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+
+    text = d.text
+    truncated = len(text) > EXTRACT_MAX_CHARS
+    if truncated:
+        text = text[:EXTRACT_MAX_CHARS]
+
+    # ⚠️ 用**用户上传时的原名**，不是 `d.source` —— 后者是 docparse 从路径里取的，
+    #   而那个路径是我们自己的临时文件（`legal-upload-xxxx`）。把内部临时名回给
+    #   用户既没有信息量，也把实现细节漏了出去。
+    #   `.name` 再取一次 basename：文件名来自客户端，可能带路径（`../../x.docx`）。
+    shown_name = Path(req.filename or "").name or f"上传的{d.fmt}"
+    return {
+        "text": text,
+        "source": shown_name,
+        "fmt": d.fmt,
+        "pages": d.pages,
+        "chars": len(d.text),          # 清洗后的**真实**字数（截断前）
+        "truncated": truncated,
+        "limit": EXTRACT_MAX_CHARS,
+        "stats": d.stats(),
+        "warnings": d.warnings,
+    }
+
+
 @app.post("/api/v1/analyse")
 async def analyse_sync(req: AnalyseRequest):
     """同步版，给脚本 / curl 用。前端请用 SSE 版。
@@ -560,7 +684,7 @@ async def analyse_sync(req: AnalyseRequest):
         try:
             res = await asyncio.to_thread(
                 A.analyse, req.query, r, model=req.model, mode=mode, seed=req.seed,
-                user=req.user)
+                user=req.user, document=req.document)
         except llm.LLMError as e:
             return JSONResponse(status_code=503,
                                 content={"error": "LLM_ERROR", "message": str(e)})
@@ -648,7 +772,7 @@ async def analyse_stream(req: AnalyseRequest):
                 try:
                     res = await asyncio.to_thread(
                         A.analyse, req.query, r, model=req.model, mode=mode,
-                        seed=req.seed, user=req.user)
+                        seed=req.seed, user=req.user, document=req.document)
                 except llm.TruncatedError as e:
                     # 截断是"这一轮没收住"，不是"模型不会" —— 分开报
                     yield sse("error", {"error": "TRUNCATED_OUTPUT", "message": str(e)})

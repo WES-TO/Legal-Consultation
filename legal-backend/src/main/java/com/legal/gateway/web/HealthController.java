@@ -59,18 +59,12 @@ public class HealthController {
             analysisOk = body.path("ok").asBoolean(false);
             out.put("analysis", body);
         } catch (Exception e) {
+            // ★ 不向客户端回显底层异常/内部地址/启动命令（那是技术细节，且这个端点未登录可访问）。
+            //   详细错误只写服务端日志，API 只给一句通用文案。
             log.warn("分析服务健康检查失败：{}", e.toString());
             Map<String, Object> down = new LinkedHashMap<>();
             down.put("ok", false);
-            down.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-            down.put("host", props.analysisService());
-            // ★ 启动命令必须写明 --host 127.0.0.1：这个服务**没有鉴权**，
-            //   而 uvicorn 的默认绑定是 0.0.0.0。把默认值留在这里，等于哪天
-            //   uvicorn 改一次默认地址，就会静默地把整条分析链路和 2085 条法条
-            //   暴露到局域网上 —— 而这段提示正是别人照着敲的那一份。
-            down.put("hint", "先启动 Python 分析服务（推荐用一键脚本 scripts\\start-all.bat）。"
-                + "手动起的话：cd \"B:\\demo\\Legal Consultation\" && "
-                + ".\\.venv\\Scripts\\python.exe -m uvicorn api:app --host 127.0.0.1 --port 8000");
+            down.put("error", "分析服务暂时不可用");
             out.put("analysis", down);
         }
 

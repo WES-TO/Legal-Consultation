@@ -43,13 +43,13 @@
     'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
 
-  /* ── 字号阶梯（改版前是 12/13/13.5/14/14.5/15/16/17/21 随手写） ── */
-  --fs-xs: 12px; /* hint、元信息 */
-  --fs-sm: 13px; /* 表格正文、法条原文 */
-  --fs-base: 14px; /* 正文 */
-  --fs-md: 15px; /* 强调正文（结论） */
-  --fs-lg: 17px; /* 区块标题 */
-  --fs-xl: 21px; /* 文书 h1 */
+  /* ── 字号阶梯：全站等比放大 1.25 倍（原 12/13/14/15/17/21） ── */
+  --fs-xs: 15px; /* hint、元信息 */
+  --fs-sm: 16px; /* 表格正文、法条原文 */
+  --fs-base: 17px; /* 正文 */
+  --fs-md: 19px; /* 强调正文（结论） */
+  --fs-lg: 21px; /* 区块标题 */
+  --fs-xl: 26px; /* 文书 h1 */
 
   --lh-base: 1.7;
   --lh-read: 1.9; /* 文书视图，长文阅读 */

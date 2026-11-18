@@ -89,15 +89,9 @@ watch(unlockSeq, load)
           所以这里保留告警色：它要拦住的是一次真实的误判。
       -->
       <el-alert type="warning" :closable="false" show-icon class="notice">
-        <template #title>这里是<b>字面筛选</b>，不是检索</template>
         <div class="notice-body">
           本页搜的是条号、正文、法规名、罪名与 tags 里的<b>子串</b>。真正的检索
-          （同义词扩展 + 加权 + 相关性门槛）在 Python 侧，请用
-          <router-link to="/probe">法条库探针</router-link>。
-          <br />
-          例：在这里搜「<code>彩礼</code>」<b>一条都匹配不到</b> ——
-          民法典里没有"彩礼"二字，用的是"婚前财产""按照习俗给付的"。
-          而检索能靠同义词召回《民法典》第 1063 条（实测 32.5 分，过门槛）。
+          （同义词扩展 + 加权 + 相关性门槛）<router-link to="/probe">法条库探针</router-link>。
         </div>
       </el-alert>
 

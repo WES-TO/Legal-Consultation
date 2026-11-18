@@ -110,6 +110,16 @@ public class AnalyseController {
     }
 
     /**
+     * 文档解析（PDF / Markdown / txt / docx）→ 清洗后的正文。
+     * 转给 Python 的 /extract；网关只透传，不碰文件内容。
+     * ★ 不走 withUser：解析不落报告、不写审计，无需归属。
+     */
+    @PostMapping("/extract")
+    public ResponseEntity<byte[]> extract(@RequestBody JsonNode body) throws Exception {
+        return proxy.proxySync(body, "/api/v1/extract");
+    }
+
+    /**
      * ★ 把网关解出的身份<b>覆盖</b>写进转发体 —— <b>这是报告归属的唯一来源</b>。
      *
      * <p>为什么是覆盖而不是"缺了才补"：请求体是客户端给的，客户端能往里面写任何

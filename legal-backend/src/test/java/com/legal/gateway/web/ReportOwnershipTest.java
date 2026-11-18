@@ -38,8 +38,13 @@ class ReportOwnershipTest {
             out.resolveSibling("logs/audit.jsonl").toString(),
             out.resolveSibling("data/norms").toString(),
             true);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.legal.gateway.auth.DbAuthService> noDb =
+            org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(noDb.getIfAvailable()).thenReturn(null);
         return new ReportController(props,
-            new AuthProperties(authEnabled, shareLegacy, Map.of()), MAPPER);
+            new AuthProperties(authEnabled, shareLegacy, Map.of(), java.util.Set.of()),
+            MAPPER, new ReportMetaStore(props, MAPPER), noDb);
     }
 
     /** 造一条审计记录。user 传 null 表示"这条记录**根本没有** user 字段"。 */

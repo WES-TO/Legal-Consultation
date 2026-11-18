@@ -3,6 +3,7 @@ package com.legal.gateway.auth;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 对应 application.yml 的 {@code legal.auth.*}。
@@ -27,19 +28,22 @@ import java.util.Map;
  *                            而 out/ 里最多的是自己的历史 —— 所以没设成默认。
  * @param users               口令的 SHA-256 十六进制 → 用户名。**值不是明文口令。**
  *                            生成方式见 {@link UserDirectory} 的 main 方法。
+ * @param admins              配置里的管理员用户名（旧口令模式用；新数据库模式看 role 字段）。
  */
 @ConfigurationProperties(prefix = "legal.auth")
 public record AuthProperties(
     boolean enabled,
     boolean shareLegacyReports,
-    Map<String, String> users
+    Map<String, String> users,
+    Set<String> admins
 ) {
 
     public AuthProperties {
-        // 紧凑构造器里兜住 null：写 `users: {}` 绑出来是空 map，但**整个键缺失**时是 null。
-        // 两种写法都得能跑，否则少写一行 yml 就变成启动失败。
-        if (users == null) {
-            users = Map.of();
-        }
+        if (users == null) users = Map.of();
+        if (admins == null) admins = Set.of();
+    }
+
+    public boolean isAdmin(String user) {
+        return user != null && !user.isBlank() && admins.contains(user);
     }
 }

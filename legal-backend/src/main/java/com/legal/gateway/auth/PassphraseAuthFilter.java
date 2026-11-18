@@ -62,21 +62,33 @@ public class PassphraseAuthFilter extends OncePerRequestFilter {
      * 转发给 Python 时写进 body 的那个 user，是控制器从**这个 attribute** 取出来覆盖进去的。
      */
     public static final String USER_ATTR = "legal.user";
+    /** 数据库会话 token 头，优先于旧口令。 */
+    public static final String TOKEN_HEADER = "X-Legal-Token";
+    /** 身份是否来自数据库用户（管理员角色只在数据库里）。 */
+    public static final String DB_USER_ATTR = "legal.dbUser";
 
     private final AuthProperties props;
     private final UserDirectory users;
     private final ObjectMapper mapper;
+    private final org.springframework.beans.factory.ObjectProvider<DbAuthService> dbAuth;
 
-    public PassphraseAuthFilter(AuthProperties props, UserDirectory users, ObjectMapper mapper) {
+    public PassphraseAuthFilter(AuthProperties props, UserDirectory users, ObjectMapper mapper,
+                                org.springframework.beans.factory.ObjectProvider<DbAuthService> dbAuth) {
         this.props = props;
         this.users = users;
         this.mapper = mapper;
+        this.dbAuth = dbAuth;
     }
 
     /** 当前请求的身份；闸门关着或没通过鉴权时为 {@code null}。 */
     public static String currentUser(HttpServletRequest req) {
         Object v = req.getAttribute(USER_ATTR);
         return v instanceof String s ? s : null;
+    }
+
+    /** 当前请求是否数据库用户。 */
+    public static boolean isDbUser(HttpServletRequest req) {
+        return Boolean.TRUE.equals(req.getAttribute(DB_USER_ATTR));
     }
 
     @Override
@@ -87,13 +99,24 @@ public class PassphraseAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        String user = users.resolve(req.getHeader(HEADER));
+        // 数据库 token 优先，退回旧口令（迁移期两套身份并存）
+        String user = null;
+        boolean dbUser = false;
+        DbAuthService db = dbAuth.getIfAvailable();
+        if (db != null && db.available()) {
+            user = db.resolveUser(req.getHeader(TOKEN_HEADER));
+            dbUser = user != null;
+        }
+        if (user == null) {
+            user = users.resolve(req.getHeader(HEADER));
+        }
         if (user == null) {
             writeUnauthorized(resp);
             return;                              // ★ 不放行
         }
 
         req.setAttribute(USER_ATTR, user);
+        req.setAttribute(DB_USER_ATTR, dbUser);
         chain.doFilter(req, resp);               // ★ 同样原样传递
     }
 
@@ -123,7 +146,12 @@ public class PassphraseAuthFilter extends OncePerRequestFilter {
         if (!path.startsWith("/api/")) {
             return true;
         }
-        return "/api/v1/health".equals(path);
+        // ★ 这两个必须在白名单：health 供未登录看状态，login 供未登录的人登录。
+        //   login 自己校验用户名密码，安全性由 DbAuthService 负责，不靠这个闸门。
+        return "/api/v1/health".equals(path)
+            || "/api/v1/auth/login".equals(path)
+            || "/api/v1/auth/demo".equals(path)
+            || "/api/v1/auth/demo-enabled".equals(path);
     }
 
     private void writeUnauthorized(HttpServletResponse resp) throws IOException {

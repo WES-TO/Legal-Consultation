@@ -1,9 +1,16 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { token, passphrase, gateOn, role, whenBootstrapped } from '@/api/auth'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', redirect: '/consult' },
+    {
+      path: '/login',
+      name: 'login',
+      component: () => import('@/views/LoginView.vue'),
+      meta: { title: '登录', public: true },
+    },
     {
       path: '/consult',
       name: 'consult',
@@ -42,12 +49,45 @@ const router = createRouter({
       component: () => import('@/views/SystemView.vue'),
       meta: { title: '系统状态' },
     },
+    {
+      path: '/favorites',
+      name: 'favorites',
+      component: () => import('@/views/FavoritesView.vue'),
+      meta: { title: '我的收藏' },
+    },
+    {
+      path: '/feedback',
+      name: 'feedback',
+      component: () => import('@/views/FeedbackView.vue'),
+      meta: { title: '意见反馈' },
+    },
+    {
+      path: '/admin',
+      name: 'admin',
+      component: () => import('@/views/AdminView.vue'),
+      meta: { title: '管理端', requiresAdmin: true },
+    },
   ],
+})
+
+/**
+ * 守卫：等启动探测完成后判断。
+ * 闸门关着 / 有身份 → 放行；管理端再按 role 挡一道（后端 /admin/** 还会验一次）。
+ */
+router.beforeEach(async (to) => {
+  if (to.meta.public) return true
+  await whenBootstrapped()
+  const authed = !!token.value || !!passphrase.value
+  if (gateOn.value === false || authed) {
+    if (to.meta.requiresAdmin && role.value !== 'admin') return { path: '/consult' }
+    return true
+  }
+  return { path: '/login', query: { redirect: to.fullPath } }
 })
 
 router.afterEach((to) => {
   const t = to.meta.title as string | undefined
-  document.title = t ? `${t} · 校园法律事务助手` : '校园法律事务助手'
+  document.title = t ? `${t} · 乐宇法宝` : '乐宇法宝'
 })
 
 export default router

@@ -82,6 +82,27 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 #    改模型解决的是最刺眼的那一层，不解决全部。
 MODEL = os.getenv("LEGAL_MODEL", "qwen2.5:7b-instruct")
 
+# 本地档位清单 —— **只用来决定前端下拉里列出哪几个本地档**。
+#
+# ★ 与下面云端目录那段"本地模型不写在这里"不矛盾，分工是：
+#     · 这一段是**声明式的**：本系统打算支持哪几个本地档，
+#       保证 Ollama 没跑（或没 pull）时下拉里**仍然看得见它们**；
+#     · Ollama 的 /api/tags 是**实况**：这台机器实际装了哪几个，
+#       保证装了清单外的模型也认得出来。
+#   llm.catalog() 把两者并起来去重，见那边。
+#
+# ⚠️ 为什么必须声明一份：没有它，Ollama 一停，下拉里一个本地档都不出现，
+#   用户会以为这套系统根本不支持本地模型 —— 而"案情能不能出本机"
+#   恰恰是他要回答的第一个问题。
+LOCAL_MODELS: list[str] = [
+    m.strip()
+    for m in os.getenv(
+        "LEGAL_LOCAL_MODELS",
+        "qwen2.5:7b-instruct,qwen2.5:3b-instruct,qwen2.5:1.5b-instruct",
+    ).split(",")
+    if m.strip()
+]
+
 # 推理参数：num_ctx 越大越吃内存，8192 是 16GB 机器的舒适值
 NUM_CTX = int(os.getenv("LEGAL_NUM_CTX", "8192"))
 # 单次生成上限（token）。这是**上限不是目标** —— 模型自然收尾时用不到，
@@ -150,9 +171,9 @@ ALLOW_USER_KEY = os.getenv("LEGAL_ALLOW_USER_KEY", "0") == "1"
 #   给它加配额只会挡住自己人；而云端每次调用都是真金白银、账单没有天然上限
 #   （《方案》§7.3）。所以这一道闸的判据是"花不花钱"，不是"用没用系统"。
 #
-# 0 = 不限。默认 50 次/天：按实测 ≈¥0.004/次，满额也就 ¥0.2/天（非高峰），
+# 0 = 不限。默认 30 次/天：按实测 ≈¥0.004/次，满额也就 ¥0.12/天（非高峰），
 # 既能挡住"某人写脚本刷你八万次"，又不至于挡住正常演示。
-DAILY_CLOUD_CALL_LIMIT = int(os.getenv("LEGAL_DAILY_CLOUD_CALLS", "50"))
+DAILY_CLOUD_CALL_LIMIT = int(os.getenv("LEGAL_DAILY_CLOUD_CALLS", "30"))
 
 # 每人每天的上限。0 = 不限（默认）。
 # ⚠️ 默认关着是因为**它和上面那道闸管的是两件事**：上面挡的是账单，
@@ -168,7 +189,7 @@ PER_USER_DAILY_CALL_LIMIT = int(os.getenv("LEGAL_PER_USER_DAILY_CALLS", "0"))
 # 每项：
 #   id       本项目写法，前端与审计里用的就是它（`<provider>/<model>`）
 #   model    上游真实模型名，只有 provider 实现会读
-#   label    下拉里显示什么。**只写不会变的事实**（要不要钱、是不是思考档、相对贵贱），
+#   label    下拉里显示什么。**只写不会变的事实**（本地还是云端、是不是思考档），
 #            **不要写秒数/正确率这类数字** —— 它们是模型和机器当下的状态，
 #            写死就会变成"门槛写死 14"那个坑的翻版。数字由 llm.catalog() 从
 #            out/bench 的评测结果里现读现算（见 _bench_metrics）。
@@ -193,7 +214,7 @@ CLOUD_MODELS: list[dict] = [
         "model": "deepseek-flash",
         "tier": "快速 · 默认",
         "tier_order": 20,
-        "label": "云端 Flash（按次计费）",
+        "label": "云端 Flash",
         "thinking": False,
         "note": "日常问题选它：几秒出结果，抽事实与要件够用",
     },
@@ -202,7 +223,7 @@ CLOUD_MODELS: list[dict] = [
         "model": "deepseek-v4-pro",
         "tier": "增强",
         "tier_order": 30,
-        "label": "云端 Pro（单价约 3~4 倍）",
+        "label": "云端 Pro",
         "thinking": False,
         "note": "快速档拿不准、或结论明显不对时选它",
     },
@@ -211,16 +232,16 @@ CLOUD_MODELS: list[dict] = [
         "model": "deepseek-flash",
         "tier": "深度",
         "tier_order": 40,
-        "label": "云端 Flash · 思考（更慢、更贵）",
+        "label": "云端 Flash · 思考（慢）",
         "thinking": True,
-        "note": "要件判不准、或刑事定性时选它（思考部分同样计费）",
+        "note": "要件判不准、或刑事定性时选它；会多想一会儿再答",
     },
     {
         "id": "deepseek/deepseek-v4-pro-thinking",
         "model": "deepseek-v4-pro",
         "tier": "深度+",
         "tier_order": 50,
-        "label": "云端 Pro · 思考（最贵档）",
+        "label": "云端 Pro · 思考（慢）",
         "thinking": True,
         "note": "只在最关键案情的定性上开",
     },

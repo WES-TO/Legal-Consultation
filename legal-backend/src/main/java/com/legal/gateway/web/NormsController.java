@@ -96,8 +96,8 @@ public class NormsController {
 
         Path path = props.normsDirPath().resolve(file);
         if (!Files.isRegularFile(path)) {
-            return ResponseEntity.status(404)
-                .body(Map.of("message", "法条库文件不存在：" + path.toAbsolutePath()));
+            log.warn("法条库文件不存在：{}", path.toAbsolutePath());
+            return ResponseEntity.status(404).body(Map.of("message", "法条库文件不存在"));
         }
 
         List<JsonNode> norms = new ArrayList<>();
@@ -113,9 +113,10 @@ public class NormsController {
                 }
             }
         } catch (IOException e) {
+            // 详细错误（含绝对路径）只进日志，不回显给客户端
             log.error("读法条库失败 {}", path.toAbsolutePath(), e);
             return ResponseEntity.status(500)
-                .body(Map.of("message", "法条库读不出来：" + e.getMessage()));
+                .body(Map.of("message", "法条库暂时读不出来"));
         }
 
         if (!q.isBlank()) {
@@ -125,7 +126,10 @@ public class NormsController {
 
         int lim = Math.max(1, Math.min(limit, 200));
         int off = Math.max(0, offset);
-        List<JsonNode> page = norms.subList(off, Math.min(norms.size(), off + lim));
+        // ★ 越界保护：offset 超过总数时返回空页，而不是让 subList 抛异常变成 500
+        List<JsonNode> page = off >= norms.size()
+            ? List.of()
+            : norms.subList(off, Math.min(norms.size(), off + lim));
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("mode", mode);

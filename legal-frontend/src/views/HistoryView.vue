@@ -14,7 +14,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import Mark from '@/components/Mark.vue'
-import { listReports } from '@/api/client'
+import { listReports, listFavorites, addFavorite, removeFavorite } from '@/api/client'
 import { unlockSeq } from '@/api/auth'
 import type { ReportSummary } from '@/api/types'
 
@@ -26,6 +26,10 @@ const page = ref(1)
 const size = ref(20)
 const keyword = ref('')
 const loading = ref(false)
+
+/** 当前用户已收藏的报告名集合（一次拉取，避免每行查一次） */
+const favorited = ref<Set<string>>(new Set())
+const favBusy = ref<Set<string>>(new Set())
 
 async function load() {
   loading.value = true
@@ -43,6 +47,33 @@ async function load() {
     total.value = 0
   } finally {
     loading.value = false
+  }
+  // 收藏状态独立于列表加载：收藏接口出错也不影响历史记录显示
+  try {
+    favorited.value = new Set((await listFavorites()).items.map((i) => i.name))
+  } catch { /* 收藏功能暂不可用时，星标不显示已收藏态 */ }
+}
+
+/** 列表页直接切换收藏，不进详情 */
+async function toggleFav(row: ReportSummary) {
+  const n = row.name
+  if (!n || favBusy.value.has(n)) return
+  const was = favorited.value.has(n)
+  favBusy.value.add(n)
+  try {
+    if (was) {
+      await removeFavorite(n)
+      favorited.value.delete(n)
+      ElMessage.success('已取消收藏')
+    } else {
+      await addFavorite(n)
+      favorited.value.add(n)
+      ElMessage.success('已收藏')
+    }
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    favBusy.value.delete(n)
   }
 }
 
@@ -117,10 +148,7 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
       <template #header>
         <div class="head-row">
           <b>历史记录</b>
-          <span class="hint">
-            共 <span class="num">{{ total }}</span> 份 · 来自后端落盘的
-            <code>out/*.md</code> 与 <code>logs/audit.jsonl</code>
-          </span>
+          <span class="hint">共 <span class="num">{{ total }}</span> 份</span>
           <div class="head-tools">
             <el-input
               v-model="keyword"
@@ -205,6 +233,18 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
           </template>
         </el-table-column>
 
+        <el-table-column label="收藏" width="62" align="center">
+          <template #default="{ row }">
+            <button
+              type="button"
+              class="fav-star"
+              :class="{ on: favorited.has(row.name) }"
+              :title="favorited.has(row.name) ? '取消收藏' : '收藏这份报告'"
+              @click.stop="toggleFav(row)"
+            >{{ favorited.has(row.name) ? '★' : '☆' }}</button>
+          </template>
+        </el-table-column>
+
         <template #empty>
           <el-empty
             :description="keyword ? '没有匹配的记录' : '还没有历史报告 —— 先去「法律咨询」提一个问题'"
@@ -255,4 +295,13 @@ function confType(c: string | null): 'success' | 'warning' | 'danger' | 'info' {
   gap: 5px;
   white-space: nowrap;
 }
+/* 收藏星标：未收藏空心、已收藏朱砂实心；点它不触发整行跳转 */
+.fav-star {
+  font: inherit; font-size: 19px; line-height: 1; cursor: pointer;
+  background: transparent; border: none; padding: 2px 4px;
+  color: var(--ink-4, #999);
+  transition: color .15s, transform .15s;
+}
+.fav-star:hover { color: var(--cinnabar, #b93a2b); transform: scale(1.15); }
+.fav-star.on { color: var(--cinnabar, #b93a2b); }
 </style>

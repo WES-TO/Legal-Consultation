@@ -7,7 +7,8 @@ import NormCard from '@/components/NormCard.vue'
 import ScoreRuler from '@/components/ScoreRuler.vue'
 import StageTimeline from '@/components/StageTimeline.vue'
 import { useAnalysisStore } from '@/stores/analysis'
-import { listModels } from '@/api/client'
+import { listModels, extractDocument } from '@/api/client'
+import { ElMessage } from 'element-plus'
 import type { Met, ModelInfo, ModelsResult } from '@/api/types'
 
 const store = useAnalysisStore()
@@ -59,6 +60,58 @@ function optionDetail(m: ModelInfo): string {
  *  这个是**对已有问题的补充**。合成一个框的话，用户会分不清
  *  自己到底在改旧问题还是提新问题。 */
 const supplement = ref('')
+
+/** 文件上传：解析后把正文追加到对应输入框，用户看得见、可再编辑。 */
+const parsing = ref<'main' | 'supplement' | ''>('')
+const dragOver = ref<'main' | 'supplement' | ''>('')
+const mainFileInput = ref<HTMLInputElement | null>(null)
+const suppFileInput = ref<HTMLInputElement | null>(null)
+
+/** 接收一个文件（点选或拖入都走这里） */
+async function acceptFile(file: File | undefined, target: 'main' | 'supplement') {
+  if (!file || parsing.value) return
+  parsing.value = target
+  try {
+    const r = await extractDocument(file)
+    if (!r.text.trim()) {
+      ElMessage.warning('这个文件里没读到文字（扫描版 PDF 需先 OCR）')
+      return
+    }
+    const block = `\n\n【上传文件：${r.source}】\n${r.text.trim()}`
+    if (target === 'main') {
+      store.query = (store.query.trim() + block).slice(0, 10000)
+    } else {
+      supplement.value = (supplement.value.trim() + block).slice(0, 10000)
+    }
+    ElMessage.success(`已读取 ${r.fmt} 文件「${r.source}」，内容已加入输入框`)
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '文件读取失败')
+  } finally {
+    parsing.value = ''
+  }
+}
+
+function onPickFile(e: Event, target: 'main' | 'supplement') {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = '' // 允许重复选同一个文件
+  acceptFile(file, target)
+}
+
+/** 拖入：dragover 必须 preventDefault 才会触发 drop；用计数器防子元素进出抖动 */
+function onDragEnter(e: DragEvent, target: 'main' | 'supplement') {
+  e.preventDefault()
+  dragOver.value = target
+}
+function onDragLeave(e: DragEvent, target: 'main' | 'supplement') {
+  e.preventDefault()
+  if (dragOver.value === target) dragOver.value = ''
+}
+function onDrop(e: DragEvent, target: 'main' | 'supplement') {
+  e.preventDefault()
+  dragOver.value = ''
+  acceptFile(e.dataTransfer?.files?.[0], target)
+}
 
 /** 把报告正文存成本地 .md。Blob + a[download]，**不经后端** ——
  *  报告就在内存里，为一个下载再跑一趟网络没道理。 */
@@ -134,13 +187,41 @@ const MET: Record<Met, { shape: MarkShape; tone: MarkTone; text: string }> = {
   unclear: { shape: 'ring', tone: 'muted', text: '存疑' },
 }
 
-const examples = [
+/** 示例问题池：每次刷新随机抽 5 条，避免每次都看到同样几个 */
+const EXAMPLE_POOL = [
   '房东不退我押金怎么办',
   '实习期间公司不签合同，我该怎么维权',
   '在网上被人造谣骂了，能要求删帖赔偿吗',
   '兼职被拖欠工资，没有书面协议能要回来吗',
   '甲在超市将手机藏匿口袋，未结账欲离开，当场被保安查获',
+  '借了钱对方一直不还，没有借条能起诉吗',
+  '公司辞退我不给赔偿，说是我主动离职怎么办',
+  '网购商品与描述严重不符，能要求退货退款吗',
+  '邻居装修噪音扰民，能要求停止吗',
+  '交通事故对方全责但拒不赔偿，怎么维权',
+  '劳动合同到期公司不续签，有补偿吗',
+  '朋友圈被同事造谣，能要求删除并赔礼道歉吗',
+  '房东提前收回房子，违约金怎么算',
+  '在群里被人辱骂，能追究法律责任吗',
+  '被人造谣后如何要求对方删除并赔偿损失',
+  '下班途中发生交通事故，能算工伤吗',
+  '公司不交社保，我能要求补缴吗',
+  '试用期被辞退，有赔偿吗',
+  '房东涨租金是否合理，我能拒绝吗',
+  '借条过期了还能起诉吗',
+  '网购被骗了钱，怎么追回',
 ]
+
+const examples = ref<string[]>([])
+function shuffleExamples() {
+  const pool = [...EXAMPLE_POOL]
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[pool[i], pool[j]] = [pool[j], pool[i]]
+  }
+  examples.value = pool.slice(0, 5)
+}
+shuffleExamples() // 组件创建（含网页刷新）时抽一次
 
 function pick(q: string) {
   store.query = q
@@ -164,12 +245,28 @@ function pick(q: string) {
         v-model="store.query"
         type="textarea"
         :rows="5"
-        maxlength="1500"
+        maxlength="10000"
         show-word-limit
         aria-label="案由"
         placeholder="例：房东不退我押金怎么办"
         @keydown.ctrl.enter="store.run()"
       />
+      <div
+        class="upload-row" :class="{ 'drag-over': dragOver === 'main' }"
+        @dragenter="onDragEnter($event, 'main')"
+        @dragover.prevent
+        @dragleave="onDragLeave($event, 'main')"
+        @drop="onDrop($event, 'main')"
+      >
+        <input
+          ref="mainFileInput" type="file" accept=".pdf,.md,.txt,.text,.docx" class="file-input"
+          @change="onPickFile($event, 'main')"
+        />
+        <button type="button" class="upload-btn" :disabled="!!parsing" @click="mainFileInput?.click()">
+          {{ parsing === 'main' ? '读取中…' : '＋ 上传 PDF / Markdown 文件' }}
+        </button>
+        <span class="hint">{{ dragOver === 'main' ? '松开鼠标即可上传' : '可拖文件到这里，或点击上传；内容会加到上面的输入框' }}</span>
+      </div>
       <div class="controls">
         <el-select v-model="store.mode" class="sel-mode" aria-label="问题类型">
           <el-option label="自动判定" value="auto" />
@@ -186,7 +283,7 @@ function pick(q: string) {
           placeholder="默认模型"
           aria-label="模型"
         >
-          <el-option label="默认模型（服务端决定）" value="" />
+          <el-option label="默认模型" value="" />
           <!--
             ★ 不可用的模型**显示成禁用**而不是从列表里消失 —— 见《方案》§9.10 第一条：
               "选它给出明确提示而非报错"。消失的话，用户会以为系统没有这个能力；
@@ -228,6 +325,7 @@ function pick(q: string) {
         >
           {{ q.slice(0, 14) }}…
         </button>
+        <button type="button" class="ex-refresh" title="换一批示例问题" @click="shuffleExamples">↻ 换一批</button>
       </div>
     </el-card>
 
@@ -492,7 +590,6 @@ function pick(q: string) {
             <b>补充信息后重新分析</b>
             <span class="hint">
               事实越具体（时间、金额、有没有书面材料），分析越准。
-              补充的内容会<b>接在案由后面</b>再跑一次 —— 你能在输入框里看到它被加在了哪里。
             </span>
           </div>
         </template>
@@ -508,12 +605,28 @@ function pick(q: string) {
           v-model="supplement"
           type="textarea"
           :rows="3"
-          maxlength="1500"
+          maxlength="10000"
           show-word-limit
           aria-label="补充信息"
           placeholder="例：2026年3月1日签的合同，约定押一付三，微信转账记录还在，房东说墙面有损坏"
           @keydown.ctrl.enter="rerunWithSupplement"
         />
+        <div
+          class="upload-row" :class="{ 'drag-over': dragOver === 'supplement' }"
+          @dragenter="onDragEnter($event, 'supplement')"
+          @dragover.prevent
+          @dragleave="onDragLeave($event, 'supplement')"
+          @drop="onDrop($event, 'supplement')"
+        >
+          <input
+            ref="suppFileInput" type="file" accept=".pdf,.md,.txt,.text,.docx" class="file-input"
+            @change="onPickFile($event, 'supplement')"
+          />
+          <button type="button" class="upload-btn" :disabled="!!parsing" @click="suppFileInput?.click()">
+            {{ parsing === 'supplement' ? '读取中…' : '＋ 上传 PDF / Markdown 文件' }}
+          </button>
+          <span class="hint">{{ dragOver === 'supplement' ? '松开鼠标即可上传' : '可拖文件到这里，或点击上传；内容加到补充框' }}</span>
+        </div>
         <div class="controls">
           <el-button
             type="primary"
@@ -635,6 +748,23 @@ function pick(q: string) {
   border-color: var(--rule-strong);
   background: var(--wash);
 }
+/* 换一批：虚线边、淡墨色，与示例问题（实线）区分开 */
+.ex-refresh {
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  background: transparent;
+  border: 1px dashed var(--rule-strong);
+  border-radius: var(--r-1);
+  padding: 1px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ex-refresh:hover {
+  color: var(--ink);
+  border-color: var(--ink-3);
+  background: var(--wash);
+}
 /* 闸门标签推到卡片头的右端 */
 .right {
   margin-left: auto;
@@ -708,4 +838,19 @@ function pick(q: string) {
   gap: 5px;
   white-space: nowrap;
 }
+/* 文件上传：隐藏原生 input，用虚线按钮触发，与「换一批」的虚线风格一致 */
+.upload-row {
+  display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-2);
+  padding: var(--sp-2); margin-inline: calc(-1 * var(--sp-2));
+  border: 1px dashed transparent; border-radius: var(--r-2); transition: background .15s, border-color .15s;
+}
+.upload-row.drag-over { background: var(--wash); border-color: var(--ink); }
+.file-input { display: none; }
+.upload-btn {
+  font: inherit; font-size: var(--fs-xs); line-height: 22px; padding: 2px 10px;
+  cursor: pointer; background: transparent; color: var(--ink-2);
+  border: 1px dashed var(--rule-strong); border-radius: var(--r-2);
+}
+.upload-btn:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); background: var(--wash); }
+.upload-btn:disabled { opacity: .5; cursor: not-allowed; }
 </style>

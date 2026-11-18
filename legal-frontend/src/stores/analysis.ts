@@ -86,6 +86,23 @@ export const useAnalysisStore = defineStore('analysis', () => {
     elapsedTick.value = 0
   }
 
+  /**
+   * 彻底清空 —— 退出登录 / 换账号时调用。
+   * ★ 与 reset() 的区别：reset() 只清"上一次分析的结果"，保留用户输入框里的问题
+   *   （用户点"重新分析"时不想重打字）；clearAll() 连 query / mode / model 一起清。
+   *   不这么做的话，上一个用户没手动清空的问题会留在内存 store 里 ——
+   *   同一个浏览器不刷新就换账号登录，下一个人直接看到别人的案情与结论。
+   */
+  function clearAll() {
+    window.clearInterval(timer)
+    running.value = false
+    query.value = ''
+    mode.value = 'auto'
+    model.value = ''
+    elapsed.value = 0
+    reset()
+  }
+
   async function run() {
     const q = query.value.trim()
     if (!q || running.value) return
@@ -124,11 +141,7 @@ export const useAnalysisStore = defineStore('analysis', () => {
             case 'retrieved':
               markBefore('retrieved')
               threshold.value = e.data.threshold
-              setStage(
-                'retrieved',
-                'done',
-                `命中 ${e.data.count} 条 · 最高 ${e.data.top_score} / 门槛 ${e.data.threshold}`,
-              )
+              setStage('retrieved', 'done', `命中 ${e.data.count} 条`)
               break
             case 'rejected':
               rejected.value = e.data
@@ -179,6 +192,6 @@ export const useAnalysisStore = defineStore('analysis', () => {
   return {
     query, mode, model, running, stages, elapsed, elapsedTick,
     result, rejected, error, errorCode, threshold,
-    run, reset,
+    run, reset, clearAll,
   }
 })

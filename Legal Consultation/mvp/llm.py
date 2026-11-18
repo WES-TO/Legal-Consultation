@@ -64,6 +64,21 @@ class CloudUnavailable(LLMError):
     """
 
 
+class CloudBadOutput(CloudUnavailable):
+    """云端**这次没给出可用的结构化输出**：空内容、JSON 不合法、或缺必需字段。
+
+    ★ 归到"可回落"那一类（而不是像截断那样原地抛），但**原因和"服务端故障"要分开**：
+      服务端故障重试是在**等它恢复**；这里重试是在**换一次采样** ——
+      模型这一轮没写全，下一轮通常就好了（本地 7b 的截断就是这个规律：
+      同一问题约一半轮次能正常收尾）。
+    ★ 规格要求这么做（《方案》§9.10 / §10 清单）：
+      "Schema 不符 → **重试一次** → 仍不符则降级"、"空内容 / **解析失败**重试"。
+      一开始的实现是直接抛 LLMError —— 既没重试也没降级，**和规格不一致**。
+      实测代价：思考档问一句「房东不退我押金怎么办」直接报
+      `模型返回的 JSON 缺必需字段：['confidence']`，用户看到的是一个错误而不是答案。
+    """
+
+
 class CloudTimeout(CloudUnavailable):
     """云端**整条请求超了总时限**。
 
@@ -183,31 +198,64 @@ def catalog() -> list[dict]:
         })
 
     h = health()
+    ollama_ok = bool(h.get("ok"))
+    installed = set(h["models"]) if ollama_ok else set()
     # ⚠️ **向量模型不能出现在这里**。`/api/tags` 把 bge-m3 也列出来了，
     #   但它是拿来算 embedding 的，不能对话 —— 用户选中它必然失败，
     #   而且是那种"点了没反应"的失败（看不到原因）。
     skip = {config.EMBED_MODEL, config.EMBED_MODEL.split(":")[0]}
-    for m in (h["models"] if h["ok"] else []):
-        if m.split(":")[0] in skip:
+
+    # ★ 两个来源并起来去重，缺一不可：
+    #   · config.LOCAL_MODELS —— 声明式的档位清单（保证 Ollama 没跑时
+    #     **下拉里仍然看得见本地档**）；
+    #   · Ollama /api/tags —— 实况（保证装了清单外的模型也认得出来）。
+    local: list[str] = []
+    for m in list(config.LOCAL_MODELS) + sorted(installed):
+        if m.split(":")[0] in skip or m in local:
             continue
+        local.append(m)
+
+    # ★ 哪个本地档算"正规的本地档"（tier 显示「本地」、排最前）。
+    #   **不能拿 `config.MODEL` 直接比**：云上部署会把 LEGAL_MODEL 改成一个
+    #   云端档，那时它一个本地模型都匹配不上，三个本地档会全被降级成
+    #   「仅验链路」—— 7b 明明是正规档，却被写上"别用于正式分析"。
+    #   所以：默认模型本身就是本地档就用它；否则取清单第一个
+    #   （本项目认定的本地默认档，默认 qwen2.5:7b-instruct）。
+    default_is_local = resolve_model(config.MODEL)[0] == "ollama"
+    local_default = (config.MODEL if default_is_local
+                     else (config.LOCAL_MODELS[0] if config.LOCAL_MODELS else ""))
+    # ★ 本地档排在哪儿，取决于这台机器**此刻有没有 Ollama**：
+    #   · 有 → 排最前（10）。"案情能不能出本机"是用户要回答的第一个问题，
+    #     本地档排最后会逼他先读完四个云端档才看到它。
+    #   · 没有 → 排最后（95/96）。此时选它会连不上，放第一位是让人踩坑；
+    #     但它仍要**看得见**，否则用户以为这套系统压根不支持本地档。
+    main_rank, other_rank = (10, 90) if ollama_ok else (95, 96)
+
+    for m in local:
+        is_main = m == local_default
+        note = ("案情只在这台电脑上处理、不发给外部公司（但要排队）"
+                if is_main else
+                "只用来验链路：答得反的概率明显更高，别用于正式分析")
+        if not ollama_ok:
+            note += "。⚠ 当前没检测到本机 Ollama，选它会连不上"
         out.append({
             "id": f"ollama/{m}", "model": m,
             "measured": _bench_metrics(f"ollama/{m}") or _bench_metrics(m),
             # 标签只写**不会变**的代价（免费 / 要排队）；秒数交给 measured，
             # 前端把它拼进第二行。写死一个数会随换模型/换机器立刻变假。
-            # ★ 档次排在最前（tier_order 10 < 云端所有档）：
-            #   "案情能不能出本机"是用户要回答的**第一个**问题，
-            #   本地档排在最后面会逼他先读完四个云端档才看到它。
-            "tier": "免费 · 本地" if m == config.MODEL else "仅验链路",
-            "tier_order": 10 if m == config.MODEL else 90,
+            "tier": "本地" if is_main else "仅验链路",
+            "tier_order": main_rank if is_main else other_rank,
             "label": f"本地 {m}",
             # ★ 第二行 = "什么时候选它"。默认档和更小的档建议完全不同：
             #   小模型实测会一句法条都不引，只能验链路 —— 这条必须写明，
             #   否则用户看到"更快"就去用了，然后拿到一份被闸门撤回的结论。
-            "note": ("案情不想出本机时选它（免费，但要排队）"
-                     if m == config.MODEL else
-                     "只用来验链路：答得反的概率明显更高，别用于正式分析"),
+            "note": note,
             "provider": "ollama", "thinking": False,
+            # ★ **恒为可选**（向量模型已在上面 skip 掉）。为什么不做成
+            #   "本机没装就禁用"：装没装是**这台机器此刻的状态**，
+            #   Ollama 随时可能被起起来（也可能在另一台机器上）；
+            #   禁用会让人以为"这套系统不支持本地档"。选错了会拿到一条
+            #   写清原因的报错（note 里已提示），比一个永远灰着的选项好懂。
             "available": True, "unavailable_reason": "",
         })
     # ★ 按下拉里"一级级往上"的顺序排。用户是按需挑档次，不是按型号名挑，
@@ -337,10 +385,12 @@ def _ollama_chat(prompt: str, schema: dict, *, model: str | None, timeout: float
         with _client(timeout or config.LLM_TIMEOUT, trust_env=False) as c:
             r = c.post(f"{config.OLLAMA_HOST}/api/chat", json=payload)
     except httpx.ConnectError as e:
-        raise LLMError(
-            "连不上 Ollama。请确认 Ollama 正在运行（任务栏托盘图标），"
-            f"地址：{config.OLLAMA_HOST}"
-        ) from e
+        # ★ 文案面向**使用者**，不是运维：原来那句"请确认 Ollama 正在运行
+        #   （任务栏托盘图标），地址：http://127.0.0.1:11434"把托盘图标、
+        #   本机地址这些实现细节摊给了用户 —— 云上部署时它更是彻底误导
+        #   （那台机器上既没有 Ollama，也没有任务栏）。
+        #   要排查，看 /api/v1/health 返回的 ollama.host / ollama.error。
+        raise LLMError("连不上 Ollama。请稍后重试！") from e
     except httpx.ReadTimeout as e:
         raise LLMError(
             f"Ollama 推理超时（>{timeout or config.LLM_TIMEOUT:.0f}s）。"
@@ -471,7 +521,8 @@ def _check_shape(parsed: Any, schema: dict) -> None:
         raise LLMError(f"模型返回的不是 JSON 对象：{type(parsed).__name__}")
     missing = [k for k in (schema.get("required") or []) if k not in parsed]
     if missing:
-        raise LLMError(f"模型返回的 JSON 缺必需字段：{missing}")
+        # ⚠️ 用 CloudBadOutput（可重试 + 可回落），不是裸 LLMError —— 见那个类的说明。
+        raise CloudBadOutput(f"模型返回的 JSON 缺必需字段：{missing}")
 
 
 def _deepseek_chat(prompt: str, schema: dict, *, model_id: str, model: str, thinking: bool,
@@ -580,12 +631,13 @@ def _deepseek_chat(prompt: str, schema: dict, *, model_id: str, model: str, thin
     if not content.strip():
         # ★ 官方已知问题：JSON Output 下偶发空 content。
         #   必须当**可重试**错误，不能当成"模型不会写 JSON"。
-        raise CloudUnavailable("云端返回了空内容（官方已知的偶发问题）")
+        raise CloudBadOutput("云端返回了空内容（官方已知的偶发问题）")
 
     try:
         parsed = json.loads(content)
     except json.JSONDecodeError as e:
-        raise LLMError(f"云端未返回合法 JSON：{content[:300]}") from e
+        # 解析失败同样**可重试**（《方案》§10 清单：「空内容 / 解析失败重试」）。
+        raise CloudBadOutput(f"云端未返回合法 JSON：{content[:300]}") from e
 
     _check_shape(parsed, schema)
 

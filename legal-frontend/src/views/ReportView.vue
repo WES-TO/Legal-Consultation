@@ -10,15 +10,15 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { ElMessage } from 'element-plus'
 
 import MarkdownView from '@/components/MarkdownView.vue'
-import { getReport } from '@/api/client'
+import { getReport, addFavorite, removeFavorite, checkFavorite } from '@/api/client'
 import { useAnalysisStore } from '@/stores/analysis'
 import type { ReportDetail } from '@/api/types'
 
 const route = useRoute()
 const store = useAnalysisStore()
-const view = ref<'rendered' | 'raw'>('rendered')
 
 const name = computed(() => (route.params.name as string) || '')
 
@@ -74,6 +74,79 @@ function download() {
   a.click()
   URL.revokeObjectURL(a.href)
 }
+
+const reportBody = ref<HTMLElement | null>(null)
+const pdfBusy = ref(false)
+
+/**
+ * 下载 PDF：把渲染后的报告区域截图，再按 A4 宽分页贴进 PDF。
+ * 用截图而非 jsPDF 直接写文本 —— 后者要嵌中文字体（几 MB），截图则天然无乱码。
+ */
+async function downloadPdf() {
+  if (!reportBody.value || pdfBusy.value) return
+  pdfBusy.value = true
+  try {
+    const [{ jsPDF }, { default: html2canvas }] = await Promise.all([
+      import('jspdf'), import('html2canvas'),
+    ])
+    const el = reportBody.value
+    const canvas = await html2canvas(el, {
+      scale: 2,                       // 2 倍分辨率，文字清晰
+      useCORS: true,
+      backgroundColor: '#ffffff',
+      windowWidth: el.scrollWidth,
+    })
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
+    const pageW = pdf.internal.pageSize.getWidth()
+    const pageH = pdf.internal.pageSize.getHeight()
+    const imgW = pageW
+    const imgH = canvas.height * imgW / canvas.width
+    const img = canvas.toDataURL('image/png')
+    // 先把整张图按页高切成多段：每页贴同一张图、用负 y 偏移实现"续页"
+    let position = 0
+    pdf.addImage(img, 'PNG', 0, position, imgW, imgH)
+    let remaining = imgH - pageH
+    while (remaining > 0) {
+      position -= pageH
+      pdf.addPage()
+      pdf.addImage(img, 'PNG', 0, position, imgW, imgH)
+      remaining -= pageH
+    }
+    pdf.save((archive.value || 'report').replace(/\.md$/, '') + '.pdf')
+  } catch (e) {
+    ElMessage.error('PDF 生成失败：' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    pdfBusy.value = false
+  }
+}
+
+// ---- 收藏 ----
+const favorited = ref(false)
+const favBusy = ref(false)
+watch(name, async (n) => {
+  if (!n) { favorited.value = false; return }
+  try { favorited.value = (await checkFavorite(n)).favorited }
+  catch { favorited.value = false }
+}, { immediate: true })
+
+async function toggleFavorite() {
+  if (!name.value || favBusy.value) return
+  favBusy.value = true
+  try {
+    if (favorited.value) {
+      await removeFavorite(name.value)
+      ElMessage.success('已取消收藏')
+    } else {
+      await addFavorite(name.value)
+      ElMessage.success('已收藏')
+    }
+    favorited.value = !favorited.value
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    favBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -82,16 +155,13 @@ function download() {
       <template #header>
         <div class="head-row">
           <b>报告详情</b>
-          <span v-if="archive" class="hint">
-            存档：<span class="num">{{ archive }}</span>
-          </span>
           <div class="head-tools">
-            <el-radio-group v-model="view" size="small">
-              <el-radio-button value="rendered">渲染</el-radio-button>
-              <el-radio-button value="raw">Markdown 源码</el-radio-button>
-            </el-radio-group>
+            <el-button v-if="name" size="small" :type="favorited ? 'primary' : 'default'" :loading="favBusy" @click="toggleFavorite">
+              {{ favorited ? '★ 已收藏' : '☆ 收藏' }}
+            </el-button>
             <el-button size="small" :disabled="!markdown" @click="copy">复制</el-button>
             <el-button size="small" :disabled="!markdown" @click="download">下载 .md</el-button>
+            <el-button size="small" :loading="pdfBusy" :disabled="!markdown" @click="downloadPdf">下载 PDF</el-button>
           </div>
         </div>
       </template>
@@ -99,8 +169,9 @@ function download() {
       <el-alert v-if="err" type="error" :closable="false" show-icon :title="err" />
 
       <template v-else-if="markdown">
-        <pre v-if="view === 'raw'" class="raw">{{ markdown }}</pre>
-        <MarkdownView v-else :source="markdown" />
+        <div ref="reportBody" class="report-body">
+          <MarkdownView :source="markdown" />
+        </div>
       </template>
 
       <el-empty
@@ -129,18 +200,5 @@ function download() {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-}
-/* 源码视图：等宽的原始文本，框起来当"原件"看 */
-.raw {
-  white-space: pre-wrap;
-  font-size: var(--fs-xs);
-  line-height: 1.75;
-  margin: 0;
-  padding: var(--sp-3);
-  background: var(--wash);
-  border: 1px solid var(--rule);
-  border-radius: var(--r-1);
-  max-height: 70vh;
-  overflow: auto;
 }
 </style>

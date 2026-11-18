@@ -4,13 +4,21 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.legal.gateway.auth.AuthProperties;
+import com.legal.gateway.auth.DbAuthService;
 import com.legal.gateway.auth.PassphraseAuthFilter;
 import com.legal.gateway.config.LegalProperties;
+import com.legal.gateway.db.ReportRepository;
+import com.legal.gateway.db.UserRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -29,55 +37,49 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * 历史报告。**网关直接读文件，不转发给 Python。**
+ * 历史报告。方案 B：正文 + 归属 + 元数据从 {@code reports} 表读写（单一真相），
+ * 归属靠 owner 列做数据库级按人隔离 —— 不再依赖 audit.jsonl 的 user 字段。
  *
- * <p>为什么不转发：历史记录是只读的文件读取（{@code out/*.md} + {@code logs/audit.jsonl}），
- * 完全不依赖分析内核。放在网关侧意味着 <b>Python 挂了这个页面照样能用</b> ——
- * 系统状态出问题时，用户往往正是要回去翻历史。
- *
- * <p>响应结构与 Python 侧的同名接口（{@code Legal Consultation/api.py}）**保持一致**，
- * 前端换后端时一个字段都不用改。
- *
- * <h2>★ 报告归属（本轮新增）</h2>
- *
- * <p>归属的<b>唯一真相是审计记录里的 {@code user} 字段</b>（由 {@code AnalyseController}
- * 解出口令后写入），报告文件<b>不改名、不分目录</b>。理由：文件名和目录一旦编码身份，
- * 就会出现"改了归属要挪文件"这种必须原子化的多步操作，而审计是 append-only 的 ——
- * 挪到一半失败就是一个自相矛盾的存档。归属本来也是元数据，就该待在元数据里。
- *
- * <p>三条口径（都是机主拍板的，改动前先看 {@link AuthProperties#shareLegacyReports()}）：
- * <ol>
- *   <li><b>没有 {@code user} 字段的旧记录</b> = "无归属"，不是"归属为空"。
- *       它们含改造前（2026-10-07 之前）那 60 多份真实案情，是否对所有人可见由
- *       {@code legal.auth.share-legacy-reports} 决定，默认可见。</li>
- *   <li><b>{@code detail} 越界返回 404 而不是 403</b> —— 403 等于确认
- *       "这份报告存在，只是不属于你"。</li>
- *   <li><b>闸门关着（{@code legal.auth.enabled: false}）时完全不筛</b>，
- *       回到改造前的形态。</li>
- * </ol>
+ * <p>新报告由 Python 落盘后，网关在读取时调 {@code syncFromFiles} 增量入库，
+ * 不侵入 SSE 透传链路。数据库不可用时回退到文件读取（兼容旧部署）。
  */
 @RestController
 @RequestMapping("/api/v1/reports")
 public class ReportController {
 
     private static final Logger log = LoggerFactory.getLogger(ReportController.class);
-
-    /**
-     * ★ 报告文件名的允许形状：{@code YYYYMMDD-HHMMSS.md}。
-     *
-     * <p>文件名来自 URL，**必须当成不可信输入**。这个正则挡住 {@code ../}、
-     * {@code %2f} 编码绕过、以及子目录穿透。
-     */
     private static final Pattern NAME_RE = Pattern.compile("^\\d{8}-\\d{6}\\.md$");
 
     private final LegalProperties props;
     private final AuthProperties auth;
     private final ObjectMapper mapper;
+    private final ReportMetaStore metaStore;
+    private final ObjectProvider<DbAuthService> dbAuth;
+    private final ObjectProvider<ReportRepository> repoProvider;
 
-    public ReportController(LegalProperties props, AuthProperties auth, ObjectMapper mapper) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public ReportController(LegalProperties props, AuthProperties auth, ObjectMapper mapper,
+                            ReportMetaStore metaStore, ObjectProvider<DbAuthService> dbAuth,
+                            ObjectProvider<ReportRepository> repoProvider) {
         this.props = props;
         this.auth = auth;
         this.mapper = mapper;
+        this.metaStore = metaStore;
+        this.dbAuth = dbAuth;
+        this.repoProvider = repoProvider;
+    }
+
+    /** 兼容旧测试构造（无 repository）。 */
+    public ReportController(LegalProperties props, AuthProperties auth, ObjectMapper mapper,
+                            ReportMetaStore metaStore, ObjectProvider<DbAuthService> dbAuth) {
+        this(props, auth, mapper, metaStore, dbAuth, null);
+    }
+
+    /** 数据库模式是否可用（表存在才走库）。 */
+    private ReportRepository dbRepo() {
+        if (repoProvider == null) return null;
+        ReportRepository r = repoProvider.getIfAvailable();
+        return r != null && r.tableReady() ? r : null;
     }
 
     // ------------------------------------------------------------------
@@ -89,37 +91,47 @@ public class ReportController {
             @RequestParam(defaultValue = "0") int offset,
             @RequestParam(defaultValue = "") String q,
             HttpServletRequest request) {
-
         String me = PassphraseAuthFilter.currentUser(request);
+        ReportRepository repo = dbRepo();
 
-        List<JsonNode> recs = new ArrayList<>();
-        for (JsonNode r : auditRecords()) {
-            // 审计里有记录、但 .md 被删掉了是可能的（手工清理、磁盘清理）。
-            // 列表必须校验文件真的还在，否则前端点进去就是 404。
-            //
-            // ★ 归属过滤必须在这里、也就是 **q 过滤之前**做完。
-            //   放到后面的话 total 是按"过滤后的子集"算的 —— 搜同一个词，
-            //   你看到的数字和实际能被你打开的报告数对不上，而且这个大数字
-            //   本身就在泄漏"别人有多少份报告"。
-            if (r.path("report").isTextual() && reportExists(r.get("report").asText())
-                    && visible(r, me)) {
-                recs.add(r);
-            }
+        if (repo != null) {
+            // 增量同步新报告（Python 落盘后网关在这里纳入数据库）
+            repo.syncFromFiles(props.auditFilePath(), props.outDirPath(), "admin");
+            boolean admin = isAdminUser(me);
+            // ★ 按人隔离就在这一列：admin 传 null 看全部，普通用户只能看自己的
+            List<ReportRepository.ReportRow> rows = repo.list(admin ? null : me, limit, offset, q);
+            List<Map<String, Object>> items = new ArrayList<>();
+            for (ReportRepository.ReportRow r : rows) items.add(fromRow(r));
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("total", repo.list(admin ? null : me, 200, 0, q).size());
+            out.put("offset", Math.max(0, offset));
+            out.put("limit", Math.max(1, Math.min(limit, 200)));
+            out.put("items", items);
+            return ResponseEntity.ok(out);
         }
 
-        // 审计是 append-only 的，最新的在最后一行 —— auditRecords() 已倒序
+        // ---- 回退：数据库不可用，读文件（兼容旧部署）----
+        List<JsonNode> recs = new ArrayList<>();
+        for (JsonNode r : auditRecords()) {
+            if (!r.path("report").isTextual()) continue;
+            String name = r.get("report").asText();
+            if (!reportExists(name) || metaStore.isDeleted(name)) continue;
+            if (!isAdminUser(me) && !visibleWithOwner(r, name, me)) continue;
+            recs.add(r);
+        }
         if (!q.isBlank()) {
             String needle = q.trim().toLowerCase();
             recs.removeIf(r -> !r.path("query").asText("").toLowerCase().contains(needle));
         }
-
         int lim = Math.max(1, Math.min(limit, 200));
         int off = Math.max(0, offset);
         List<Map<String, Object>> items = new ArrayList<>();
         for (int i = off; i < Math.min(recs.size(), off + lim); i++) {
-            items.add(summary(recs.get(i)));
+            JsonNode rec = recs.get(i);
+            Map<String, Object> item = summary(rec);
+            overlayMeta(item, text(rec, "report"), rec, me);
+            items.add(item);
         }
-
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("total", recs.size());
         out.put("offset", off);
@@ -134,12 +146,28 @@ public class ReportController {
     @GetMapping("/{name}")
     public ResponseEntity<Map<String, Object>> detail(@PathVariable String name,
                                                       HttpServletRequest request) {
-        Path p = resolveReport(name);
-        if (p == null) {
-            // 不区分"格式不对"和"越界了" —— 那等于给探测者递情报
-            return badRequest("报告名不合法：只接受 out/ 下的 时间戳.md");
+        String me = PassphraseAuthFilter.currentUser(request);
+        ReportRepository repo = dbRepo();
+        if (repo != null) {
+            var row = repo.findByName(name);
+            if (row.isEmpty() || row.get().deleted()) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            // 按人隔离：非管理员只能看自己的
+            if (!isAdminUser(me) && !me.equals(row.get().owner())) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("name", name);
+            out.put("markdown", row.get().markdown());
+            out.put("meta", fromRow(row.get()));
+            return ResponseEntity.ok(out);
         }
-        if (!Files.isRegularFile(p)) {
+
+        // ---- 回退文件 ----
+        Path p = resolveReport(name);
+        if (p == null) return badRequest("报告名不合法：只接受 out/ 下的 时间戳.md");
+        if (metaStore.isDeleted(name) || !Files.isRegularFile(p)) {
             return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
         }
         String md;
@@ -147,88 +175,254 @@ public class ReportController {
             md = Files.readString(p, StandardCharsets.UTF_8);
         } catch (IOException e) {
             log.error("读报告失败 {}", p, e);
-            return ResponseEntity.status(500).body(Map.of("message", "报告读不出来：" + e.getMessage()));
+            return ResponseEntity.status(500).body(Map.of("message", "报告暂时读不出来"));
         }
-
-        JsonNode meta = null;
-        for (JsonNode r : auditRecords()) {
-            if (name.equals(r.path("report").asText())) {
-                meta = r;
-                break;
-            }
-        }
-
-        // ★ 越界一律 404，**不是 403**：403 等于替对方确认了"这份报告存在，
-        //   只是不属于你"，那本身就是情报。与上面 resolveReport() 失败时
-        //   "不区分格式不对和越界了"是同一条道理。
-        //
-        // ★ meta 为 null（.md 在、审计那一行丢了 —— 手工删审计、清理磁盘都可能）
-        //   要**放行**：不放行就会出现"列表里有它、点进去 404"这种自相矛盾，
-        //   而列表那一侧本来就依赖审计，两边必须用同一个判据。
-        if (meta != null && !visible(meta, PassphraseAuthFilter.currentUser(request))) {
+        JsonNode meta = findAudit(name);
+        if (meta != null && !isAdminUser(me) && !visibleWithOwner(meta, name, me)) {
             return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
         }
-
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("name", name);
         out.put("markdown", md);
-        out.put("meta", meta == null ? summaryOrNull(null) : summary(meta));
+        Map<String, Object> m = meta == null ? new LinkedHashMap<>() : summary(meta);
+        overlayMeta(m, name, meta, me);
+        out.put("meta", m);
         return ResponseEntity.ok(out);
+    }
+
+    // ------------------------------------------------------------------
+    // 元数据增删改 + 软删除 / 恢复
+    // ------------------------------------------------------------------
+    @PatchMapping("/{name}/meta")
+    public ResponseEntity<Map<String, Object>> patchMeta(
+            @PathVariable String name,
+            @RequestBody(required = false) JsonNode body,
+            HttpServletRequest request) {
+        String me = PassphraseAuthFilter.currentUser(request);
+        ReportRepository repo = dbRepo();
+        if (repo != null) {
+            var row = repo.findByName(name);
+            if (row.isEmpty() || row.get().deleted()) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            if (!canWriteDb(row.get(), me)) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            String title = null, note = null, tags = null;
+            Boolean starred = null;
+            if (body != null && body.isObject()) {
+                if (body.has("title")) title = trimmed(body.get("title"));
+                if (body.has("note")) note = trimmed(body.get("note"));
+                if (body.has("tags")) tags = tagsJson(body.get("tags"));
+                if (body.has("starred")) starred = body.get("starred").asBoolean(false);
+            }
+            repo.updateMeta(name, title, note, tags, starred, me);
+            return ResponseEntity.ok(fromRow(repo.findByName(name).orElse(row.get())));
+        }
+
+        // ---- 回退文件 ----
+        Path p = resolveReport(name);
+        if (p == null || metaStore.isDeleted(name) || !Files.isRegularFile(p)) {
+            return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+        }
+        if (!canWrite(findAudit(name), name, me)) {
+            return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+        }
+        ReportMetaStore.Meta updated = metaStore.update(name, body, me);
+        return ResponseEntity.ok(metaView(updated, findAudit(name), me));
+    }
+
+    @DeleteMapping("/{name}")
+    public ResponseEntity<Map<String, Object>> delete(@PathVariable String name, HttpServletRequest request) {
+        String me = PassphraseAuthFilter.currentUser(request);
+        ReportRepository repo = dbRepo();
+        if (repo != null) {
+            var row = repo.findByName(name);
+            if (row.isEmpty() || row.get().deleted()) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            if (!canWriteDb(row.get(), me)) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            repo.setDeleted(name, true, me);
+            return ResponseEntity.ok(Map.of("name", name, "deleted", true));
+        }
+        Path p = resolveReport(name);
+        if (p == null || metaStore.isDeleted(name) || !Files.isRegularFile(p)) {
+            return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+        }
+        if (!canWrite(findAudit(name), name, me)) {
+            return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+        }
+        metaStore.setDeleted(name, true, me);
+        return ResponseEntity.ok(Map.of("name", name, "deleted", true));
+    }
+
+    @PostMapping("/{name}/restore")
+    public ResponseEntity<Map<String, Object>> restore(@PathVariable String name, HttpServletRequest request) {
+        String me = PassphraseAuthFilter.currentUser(request);
+        ReportRepository repo = dbRepo();
+        if (repo != null) {
+            var row = repo.findByName(name);
+            if (row.isEmpty()) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            if (!canWriteDb(row.get(), me)) {
+                return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+            }
+            repo.setDeleted(name, false, me);
+            return ResponseEntity.ok(Map.of("name", name, "deleted", false));
+        }
+        Path p = resolveReport(name);
+        if (p == null || !Files.isRegularFile(p)) {
+            return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+        }
+        if (!canWrite(findAudit(name), name, me)) {
+            return ResponseEntity.status(404).body(Map.of("message", "报告不存在：" + name));
+        }
+        metaStore.setDeleted(name, false, me);
+        return ResponseEntity.ok(Map.of("name", name, "deleted", false));
     }
 
     // ------------------------------------------------------------------
     // 内部
     // ------------------------------------------------------------------
 
-    /**
-     * ★ 这条审计记录对 {@code me} 是否可见。**列表和详情共用这一个判据** ——
-     * 两边各写一遍的话，"列表里看得到、点进去 404"几乎必然出现。
-     *
-     * <p>包级可见（而不是 private）只为让 {@code ReportOwnershipTest} 能直接打这张表 ——
-     * 这是本模块唯一一处"看不看得见别人的东西"的判断，值得有回归网。
-     *
-     * @param me 当前身份。闸门关着时为 {@code null}。
-     */
+    /** 数据库行的写权限：管理员全部；否则只能改自己的。 */
+    private boolean canWriteDb(ReportRepository.ReportRow row, String me) {
+        if (!auth.enabled()) return true;
+        if (me == null) return false;
+        if (isAdminUser(me)) return true;
+        return me.equals(row.owner());
+    }
+
+    /** 基础可见判据（测试直接接触，保留旧语义）。 */
     boolean visible(JsonNode rec, String me) {
-        // 闸门关着 = 改造前的形态：零鉴权、报告全量可见。这里必须放行，
-        // 否则 application.yml 里那句"改 enabled: false 就回到改造前"是假的 ——
-        // 会出现"谁都不用口令了，但报告列表突然空了"这种最坏的中间态。
-        if (!auth.enabled()) {
-            return true;
-        }
-        // 闸门开着却拿不到身份 —— 正常不会发生（PassphraseAuthFilter 会先 401）。
-        // 宁可看不见也不能放行：fail-closed 与闸门本身的口径一致（见 AuthProperties）。
-        if (me == null) {
-            return false;
-        }
+        if (!auth.enabled()) return true;
+        if (me == null) return false;
+        if (isAdminUser(me)) return true;
         JsonNode u = rec.get("user");
-        if (u == null || !u.isTextual() || u.asText().isBlank()) {
-            // 无归属的旧记录。含真实案情，口径见 AuthProperties.shareLegacyReports
-            return auth.shareLegacyReports();
-        }
+        if (u == null || !u.isTextual() || u.asText().isBlank()) return auth.shareLegacyReports();
         return me.equals(u.asText());
     }
 
-    /**
-     * 把 URL 里的文件名解析成 {@code out-dir} 下的真实路径。**过不了返回 null。**
-     *
-     * <p>两道防线缺一不可（与 Python 侧 {@code api.py::_report_path} 同一套做法）：
-     * <ol>
-     *   <li>正则卡死文件名形状 —— 挡住 {@code ../} 和编码绕过；</li>
-     *   <li>{@code normalize()} 之后校验父目录就是 out-dir —— 正则挡不住符号链接，
-     *       这一步才是最终的边界。用 {@code normalize()} 而非 {@code toRealPath()}，
-     *       因为后者要求文件必须存在，会把"文件不存在"和"路径越界"混成同一个错误。</li>
-     * </ol>
-     */
-    Path resolveReport(String name) {
-        if (name == null || !NAME_RE.matcher(name).matches()) {
-            return null;
+    private boolean visibleWithOwner(JsonNode rec, String name, String me) {
+        String override = metaStore.ownerOf(name);
+        if (override != null) {
+            if (me == null) return false;
+            if (isAdminUser(me)) return true;
+            return me.equals(override);
         }
+        return visible(rec, me);
+    }
+
+    boolean canWrite(JsonNode rec, String name, String me) {
+        if (!auth.enabled()) return true;
+        if (me == null) return false;
+        if (isAdminUser(me)) return true;
+        String owner = metaStore.ownerOf(name);
+        if (owner != null) return me.equals(owner);
+        if (rec == null) return false;
+        JsonNode u = rec.get("user");
+        if (u == null || !u.isTextual() || u.asText().isBlank()) return false;
+        return me.equals(u.asText());
+    }
+
+    private boolean isAdminUser(String me) {
+        if (me == null || me.isBlank()) return false;
+        if (auth.isAdmin(me)) return true;
+        DbAuthService db = dbAuth.getIfAvailable();
+        return db != null && db.available()
+            && db.findUser(me).map(UserRecord::isAdmin).orElse(false);
+    }
+
+    /** 数据库行 → 前端 ReportSummary/详情 meta 结构。 */
+    private Map<String, Object> fromRow(ReportRepository.ReportRow r) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", r.name());
+        m.put("ts", r.ts());
+        m.put("query", r.query());
+        m.put("mode", r.mode());
+        m.put("model", r.model());
+        m.put("confidence", r.confidence());
+        m.put("passed", r.passed());
+        m.put("charge", r.charge());
+        m.put("elapsed_s", r.elapsedS());
+        m.put("n_violations", r.nViolations());
+        m.put("owner", r.owner());
+        m.put("title", r.title() == null ? "" : r.title());
+        m.put("note", r.note() == null ? "" : r.note());
+        m.put("tags", parseTags(r.tags()));
+        m.put("starred", r.starred());
+        m.put("deleted", r.deleted());
+        m.put("updated_ts", r.updatedAt());
+        m.put("updated_by", r.updatedBy());
+        m.put("editable", true);
+        return m;
+    }
+
+    private List<String> parseTags(String json) {
+        if (json == null || json.isBlank()) return List.of();
+        try {
+            JsonNode n = mapper.readTree(json);
+            List<String> out = new ArrayList<>();
+            if (n.isArray()) for (JsonNode t : n) if (t.isTextual()) out.add(t.asText());
+            return out;
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private String tagsJson(JsonNode v) {
+        var arr = mapper.createArrayNode();
+        if (v != null && v.isArray()) {
+            for (JsonNode t : v) if (t.isTextual()) arr.add(t.asText().trim());
+        }
+        try { return mapper.writeValueAsString(arr); } catch (Exception e) { return "[]"; }
+    }
+
+    private static String trimmed(JsonNode v) {
+        String s = v != null && v.isTextual() ? v.asText().trim() : "";
+        return s.length() > 2000 ? s.substring(0, 2000) : s;
+    }
+
+    private JsonNode findAudit(String name) {
+        for (JsonNode r : auditRecords()) {
+            if (name.equals(r.path("report").asText())) return r;
+        }
+        return null;
+    }
+
+    private void overlayMeta(Map<String, Object> m, String name, JsonNode rec, String me) {
+        ReportMetaStore.Meta meta = metaStore.view(name);
+        m.put("title", meta.title());
+        m.put("note", meta.note());
+        m.put("tags", meta.tags());
+        m.put("starred", meta.starred());
+        m.put("owner", meta.owner());
+        m.put("updated_ts", meta.updatedTs());
+        m.put("updated_by", meta.updatedBy());
+        m.put("editable", canWrite(rec, name, me));
+    }
+
+    private Map<String, Object> metaView(ReportMetaStore.Meta meta, JsonNode rec, String me) {
+        Map<String, Object> m = rec == null ? new LinkedHashMap<>() : summary(rec);
+        m.put("title", meta.title());
+        m.put("note", meta.note());
+        m.put("tags", meta.tags());
+        m.put("starred", meta.starred());
+        m.put("owner", meta.owner());
+        m.put("updated_ts", meta.updatedTs());
+        m.put("updated_by", meta.updatedBy());
+        m.put("editable", true);
+        return m;
+    }
+
+    Path resolveReport(String name) {
+        if (name == null || !NAME_RE.matcher(name).matches()) return null;
         Path root = props.outDirPath();
         Path p = root.resolve(name).normalize();
-        if (!root.equals(p.getParent())) {
-            return null;
-        }
+        if (!root.equals(p.getParent())) return null;
         return p;
     }
 
@@ -237,7 +431,6 @@ public class ReportController {
         return p != null && Files.isRegularFile(p);
     }
 
-    /** 读审计并**倒序**（append-only，最新在最后一行）。坏行跳过，不让整个列表挂掉。 */
     private List<JsonNode> auditRecords() {
         Path f = props.auditFilePath();
         if (!Files.isRegularFile(f)) {
@@ -247,14 +440,9 @@ public class ReportController {
         List<JsonNode> out = new ArrayList<>();
         try {
             for (String line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
-                if (line.isBlank()) {
-                    continue;
-                }
-                try {
-                    out.add(mapper.readTree(line));
-                } catch (JacksonException bad) {
-                    // 写了一半的坏行 —— 跳过，不让整个列表挂掉
-                }
+                if (line.isBlank()) continue;
+                try { out.add(mapper.readTree(line)); }
+                catch (JacksonException bad) { /* 坏行跳过 */ }
             }
         } catch (IOException e) {
             log.error("读审计失败 {}", f.toAbsolutePath(), e);
@@ -264,7 +452,6 @@ public class ReportController {
         return out;
     }
 
-    /** 审计记录 → 列表项。字段名与前端 types.ts 的 ReportSummary 一一对应 */
     private Map<String, Object> summary(JsonNode r) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("name", text(r, "report"));
@@ -276,13 +463,8 @@ public class ReportController {
         m.put("passed", r.hasNonNull("passed") ? r.get("passed").asBoolean() : null);
         m.put("charge", text(r, "charge"));
         m.put("elapsed_s", r.hasNonNull("elapsed_s") ? r.get("elapsed_s").asDouble() : null);
-        // 列表只需要知道"有没有被拦"，明细留给详情页
         m.put("n_violations", r.path("violations").isArray() ? r.get("violations").size() : 0);
         return m;
-    }
-
-    private Map<String, Object> summaryOrNull(JsonNode r) {
-        return r == null ? null : summary(r);
     }
 
     private static String text(JsonNode r, String field) {

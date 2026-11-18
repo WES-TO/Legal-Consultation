@@ -40,8 +40,13 @@ class ReportPathTest {
             true);
         // 归属口径与这里的路径校验无关 —— 只求构造得出来（该规则自己的回归网
         // 在 ReportOwnershipTest）。闸门关着是最"不怎么筛"的一档。
-        AuthProperties auth = new AuthProperties(false, true, Map.of());
-        return new ReportController(props, auth, new ObjectMapper());
+        AuthProperties auth = new AuthProperties(false, true, Map.of(), java.util.Set.of());
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.legal.gateway.auth.DbAuthService> noDb =
+            org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+        org.mockito.Mockito.when(noDb.getIfAvailable()).thenReturn(null);
+        ObjectMapper mapper = new ObjectMapper();
+        return new ReportController(props, auth, mapper, new ReportMetaStore(props, mapper), noDb);
     }
 
     @Test

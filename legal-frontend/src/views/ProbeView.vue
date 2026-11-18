@@ -32,10 +32,6 @@ async function run() {
       <template #header>
         <div class="sec">
           <b>法条库探针</b>
-          <span class="hint">
-            <b>不调用模型</b>，秒回、免费。用来回答"这个问题库里到底有没有对得上的条文" ——
-            扩库和调门槛时靠它。
-          </span>
         </div>
       </template>
       <!-- 按钮**不放进 el-input 的 #append 槽**：

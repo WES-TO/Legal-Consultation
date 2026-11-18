@@ -252,6 +252,18 @@ export interface WhoAmI {
   /** 空串 = 闸门关着 */
   user: string
   authenticated: boolean
+  /** 是否数据库用户 */
+  dbUser?: boolean
+  /** 数据库用户角色 user / admin */
+  role?: string
+  displayName?: string
+}
+
+export interface LoginResult {
+  token: string
+  user: string
+  displayName: string
+  role: string
 }
 
 // --------------------------------------------------------------------------
@@ -275,6 +287,23 @@ export interface ReportSummary {
   charge: string | null
   elapsed_s: number | null
   n_violations: number
+  // ---- 可编辑元数据覆盖层（可选，demo 假数据没有）----
+  title?: string
+  note?: string
+  tags?: string[]
+  starred?: boolean
+  owner?: string | null
+  editable?: boolean
+  updated_ts?: string | null
+  updated_by?: string | null
+}
+
+/** PATCH /reports/{name}/meta 请求体（合并语义） */
+export interface ReportMetaPatch {
+  title?: string
+  note?: string
+  tags?: string[]
+  starred?: boolean
 }
 
 export interface ReportListResult {
@@ -336,3 +365,62 @@ export type StageEvent =
   | { event: 'verifying'; data: Record<string, never> }
   | { event: 'done'; data: AnalyseResult }
   | { event: 'error'; data: ApiErrorPayload }
+
+// --------------------------------------------------------------------------
+// 管理端（/api/v1/admin）
+// --------------------------------------------------------------------------
+
+export interface AdminUser {
+  username: string
+  displayName: string
+  role: 'user' | 'admin'
+  enabled: boolean
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export interface AdminStats {
+  totalReports: number
+  gatePassed: number
+  gateBlocked: number
+  totalViolations: number
+  byMode: Record<string, number>
+  byOwner: Record<string, number>
+  byDay: Record<string, number>
+  totalUsers: number
+  enabledUsers: number
+}
+
+/** 管理端报告治理列表项 */
+export interface AdminReport {
+  name: string
+  ts: string
+  query: string
+  mode: string
+  passed: boolean | null
+  owner: string
+  title: string
+  deleted: boolean
+}
+
+/** 管理端审计条目 */
+export interface AdminAuditItem {
+  ts: string
+  user: string
+  action: string
+  query: string
+  passed: boolean | null
+  elapsed_s: number | null
+}
+
+/** 法条库条目（治理页用） */
+export interface AdminNorm {
+  id: string
+  no: string
+  law: string
+  short: string
+  text: string
+  tags: string[]
+  status: string
+  effective_from: string
+}
