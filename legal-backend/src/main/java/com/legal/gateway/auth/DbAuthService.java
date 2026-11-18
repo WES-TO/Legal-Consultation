@@ -100,9 +100,22 @@ public class DbAuthService {
         return new LoginResult(token, u);
     }
 
+    /**
+     * 校验 token 并按"空闲超时"语义续期：每次有效请求把过期时间顺延 24 小时。
+     * 也就是说只有"连续 24 小时没有任何带 token 的请求"才会登出，
+     * 而不是"登录后满 24 小时就登出"（那会在用户正用着的时候突然被踢）。
+     *
+     * <p>续期带 expires_at > now 条件， expired 的 token 不会被一次迟到请求复活。
+     */
     public String resolveUser(String token) {
         if (token == null || token.isBlank()) return null;
-        return sessions.resolveUser(sha256(token), Instant.now());
+        String hash = sha256(token);
+        Instant now = Instant.now();
+        String user = sessions.resolveUser(hash, now);
+        if (user != null) {
+            sessions.refresh(hash, now, now.plus(TOKEN_TTL_HOURS, ChronoUnit.HOURS));
+        }
+        return user;
     }
 
     public Optional<UserRecord> findUser(String username) {

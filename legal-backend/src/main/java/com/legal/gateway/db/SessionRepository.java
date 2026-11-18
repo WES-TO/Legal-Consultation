@@ -35,6 +35,19 @@ public class SessionRepository {
         return rows.stream().findFirst().orElse(null);
     }
 
+    /**
+     * 滑动续期：把会话过期时间顺延。带 expires_at > now 条件，
+     * 只续活会话 —— 已经过期的 token 不能因为一次迟到请求被"复活"。
+     */
+    public int refresh(String tokenHash, Instant now, Instant newExpiresAt) {
+        if (tokenHash == null || tokenHash.isBlank()) return 0;
+        return jdbc.update(
+            "UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ? AND expires_at > ?",
+            LocalDateTime.ofInstant(newExpiresAt, ZoneId.systemDefault()),
+            tokenHash,
+            LocalDateTime.ofInstant(now, ZoneId.systemDefault()));
+    }
+
     public void delete(String tokenHash) {
         if (tokenHash != null) jdbc.update("DELETE FROM auth_sessions WHERE token_hash = ?", tokenHash);
     }

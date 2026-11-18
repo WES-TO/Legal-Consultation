@@ -105,6 +105,9 @@ function onDragEnter(e: DragEvent, target: 'main' | 'supplement') {
 }
 function onDragLeave(e: DragEvent, target: 'main' | 'supplement') {
   e.preventDefault()
+  // 拖过子元素（textarea / 按钮）也会触发 dragleave，别把高亮清掉
+  const zone = e.currentTarget as HTMLElement | null
+  if (zone && e.relatedTarget instanceof Node && zone.contains(e.relatedTarget)) return
   if (dragOver.value === target) dragOver.value = ''
 }
 function onDrop(e: DragEvent, target: 'main' | 'supplement') {
@@ -241,31 +244,33 @@ function pick(q: string) {
           用日常语言描述你的问题。事实说得越具体（时间、金额、有没有书面材料），分析越准。
         </span>
       </div>
-      <el-input
-        v-model="store.query"
-        type="textarea"
-        :rows="5"
-        maxlength="10000"
-        show-word-limit
-        aria-label="案由"
-        placeholder="例：房东不退我押金怎么办"
-        @keydown.ctrl.enter="store.run()"
-      />
       <div
-        class="upload-row" :class="{ 'drag-over': dragOver === 'main' }"
+        class="drop-zone" :class="{ 'drag-over': dragOver === 'main' }"
         @dragenter="onDragEnter($event, 'main')"
         @dragover.prevent
         @dragleave="onDragLeave($event, 'main')"
         @drop="onDrop($event, 'main')"
       >
-        <input
-          ref="mainFileInput" type="file" accept=".pdf,.md,.txt,.text,.docx" class="file-input"
-          @change="onPickFile($event, 'main')"
+        <el-input
+          v-model="store.query"
+          type="textarea"
+          :rows="5"
+          maxlength="10000"
+          show-word-limit
+          aria-label="案由"
+          placeholder="例：房东不退我押金怎么办"
+          @keydown.ctrl.enter="store.run()"
         />
-        <button type="button" class="upload-btn" :disabled="!!parsing" @click="mainFileInput?.click()">
-          {{ parsing === 'main' ? '读取中…' : '＋ 上传 PDF / Markdown 文件' }}
-        </button>
-        <span class="hint">{{ dragOver === 'main' ? '松开鼠标即可上传' : '可拖文件到这里，或点击上传；内容会加到上面的输入框' }}</span>
+        <div class="upload-row">
+          <input
+            ref="mainFileInput" type="file" accept=".pdf,.md,.txt,.text,.docx" class="file-input"
+            @change="onPickFile($event, 'main')"
+          />
+          <button type="button" class="upload-btn" :disabled="!!parsing" @click="mainFileInput?.click()">
+            {{ parsing === 'main' ? '读取中…' : '＋ 上传 PDF / Markdown 文件' }}
+          </button>
+          <span class="hint">{{ dragOver === 'main' ? '松开鼠标即可上传' : '可拖文件到这里，或点击上传；内容会加到上面的输入框' }}</span>
+        </div>
       </div>
       <div class="controls">
         <el-select v-model="store.mode" class="sel-mode" aria-label="问题类型">
@@ -601,31 +606,33 @@ function pick(q: string) {
           </ul>
         </div>
 
-        <el-input
-          v-model="supplement"
-          type="textarea"
-          :rows="3"
-          maxlength="10000"
-          show-word-limit
-          aria-label="补充信息"
-          placeholder="例：2026年3月1日签的合同，约定押一付三，微信转账记录还在，房东说墙面有损坏"
-          @keydown.ctrl.enter="rerunWithSupplement"
-        />
         <div
-          class="upload-row" :class="{ 'drag-over': dragOver === 'supplement' }"
+          class="drop-zone" :class="{ 'drag-over': dragOver === 'supplement' }"
           @dragenter="onDragEnter($event, 'supplement')"
           @dragover.prevent
           @dragleave="onDragLeave($event, 'supplement')"
           @drop="onDrop($event, 'supplement')"
         >
-          <input
-            ref="suppFileInput" type="file" accept=".pdf,.md,.txt,.text,.docx" class="file-input"
-            @change="onPickFile($event, 'supplement')"
+          <el-input
+            v-model="supplement"
+            type="textarea"
+            :rows="3"
+            maxlength="10000"
+            show-word-limit
+            aria-label="补充信息"
+            placeholder="例：2026年3月1日签的合同，约定押一付三，微信转账记录还在，房东说墙面有损坏"
+            @keydown.ctrl.enter="rerunWithSupplement"
           />
-          <button type="button" class="upload-btn" :disabled="!!parsing" @click="suppFileInput?.click()">
-            {{ parsing === 'supplement' ? '读取中…' : '＋ 上传 PDF / Markdown 文件' }}
-          </button>
-          <span class="hint">{{ dragOver === 'supplement' ? '松开鼠标即可上传' : '可拖文件到这里，或点击上传；内容加到补充框' }}</span>
+          <div class="upload-row">
+            <input
+              ref="suppFileInput" type="file" accept=".pdf,.md,.txt,.text,.docx" class="file-input"
+              @change="onPickFile($event, 'supplement')"
+            />
+            <button type="button" class="upload-btn" :disabled="!!parsing" @click="suppFileInput?.click()">
+              {{ parsing === 'supplement' ? '读取中…' : '＋ 上传 PDF / Markdown 文件' }}
+            </button>
+            <span class="hint">{{ dragOver === 'supplement' ? '松开鼠标即可上传' : '可拖文件到这里，或点击上传；内容加到补充框' }}</span>
+          </div>
         </div>
         <div class="controls">
           <el-button
@@ -839,12 +846,16 @@ function pick(q: string) {
   white-space: nowrap;
 }
 /* 文件上传：隐藏原生 input，用虚线按钮触发，与「换一批」的虚线风格一致 */
+.drop-zone { border-radius: var(--r-2); transition: background .15s; }
+.drop-zone.drag-over { background: var(--wash); }
 .upload-row {
-  display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-2);
-  padding: var(--sp-2); margin-inline: calc(-1 * var(--sp-2));
-  border: 1px dashed transparent; border-radius: var(--r-2); transition: background .15s, border-color .15s;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--sp-2); margin-top: var(--sp-3);
+  min-height: 96px; padding: var(--sp-3);
+  border: 1px dashed var(--rule-strong); border-radius: var(--r-2);
+  text-align: center; transition: background .15s, border-color .15s;
 }
-.upload-row.drag-over { background: var(--wash); border-color: var(--ink); }
+.drop-zone.drag-over .upload-row { border-color: var(--ink); background: var(--wash); }
 .file-input { display: none; }
 .upload-btn {
   font: inherit; font-size: var(--fs-xs); line-height: 22px; padding: 2px 10px;

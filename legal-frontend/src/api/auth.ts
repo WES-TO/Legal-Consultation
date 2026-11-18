@@ -40,7 +40,58 @@ export function markBootstrapped() {
   if (resolveBoot) { resolveBoot(); resolveBoot = null }
 }
 
-export function setToken(v: string) { token.value = v.trim(); write(TOKEN_KEY, token.value) }
+/**
+ * 空闲超时：连续 24 小时没有任何用户操作就自动登出。
+ * ★ 判定"操作"只听真实交互事件（鼠标/键盘/触摸/滚动），**不看网络请求** ——
+ *   否则后台的 health 轮询会把一个睡着了的会话一直续命。
+ * ★ 24h 与后端 DbAuthService.TOKEN_TTL_HOURS 一致：前端主动跳登录页，
+ *   后端 token 同时过期，两条防线同时生效。
+ */
+const IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000
+const IDLE_CHECK_MS = 60 * 1000
+let lastActivity = Date.now()
+let idleTimer: number | undefined
+let idleEventsBound = false
+
+function resetIdle() { lastActivity = Date.now() }
+
+function bindIdleEvents() {
+  if (idleEventsBound) return
+  idleEventsBound = true
+  for (const e of ['mousedown', 'keydown', 'wheel', 'touchstart']) {
+    window.addEventListener(e, resetIdle, { passive: true })
+  }
+  // 切回标签页时立刻检查一次 —— 定时器在后台可能被浏览器节流
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkIdle()
+  })
+}
+
+function checkIdle() {
+  if (dbMode.value !== true || !token.value) return
+  if (Date.now() - lastActivity < IDLE_TIMEOUT_MS) return
+  // 超时：直接清身份并回登录页。整页导航会重置内存里的分析态，
+  // 与手动退出一致，不会把上一个人的问题留给下一位。
+  clearIdentity()
+  if (window.location.pathname !== '/login') window.location.assign('/login')
+}
+
+function startIdleWatch() {
+  bindIdleEvents()
+  resetIdle()
+  if (idleTimer) window.clearInterval(idleTimer)
+  idleTimer = window.setInterval(checkIdle, IDLE_CHECK_MS)
+}
+
+function stopIdleWatch() {
+  if (idleTimer) window.clearInterval(idleTimer)
+  idleTimer = undefined
+}
+
+export function setToken(v: string) {
+  token.value = v.trim(); write(TOKEN_KEY, token.value)
+  if (token.value) startIdleWatch(); else stopIdleWatch()
+}
 export function setPass(v: string) { passphrase.value = v.trim(); write(PASS_KEY, passphrase.value) }
 export function clearPass() { setPass('') }
 export function clearIdentity() {
@@ -79,3 +130,7 @@ export function releaseUnlock() {
   unlockSuppressed.value = false
   if (unlockPending.value) { unlockPending.value = false; unlockVisible.value = true }
 }
+
+// 页面刷新后 token 是从 localStorage 直接读入的（没走 setToken），
+// 这里补一次计时器启动，刷新页面也会继续计空闲时间。
+if (token.value) startIdleWatch()
