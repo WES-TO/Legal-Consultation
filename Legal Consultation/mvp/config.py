@@ -103,6 +103,22 @@ LOCAL_MODELS: list[str] = [
     if m.strip()
 ]
 
+# 明确禁用的本地模型：即使 Ollama 里装了，也不出现在模型下拉里。
+# ★ 为什么需要这个名单：catalog() 会把 /api/tags 里所有已装模型都认出来，
+#   于是一些**不该用于法律场景**的模型会混进下拉。
+#   `abliterated` / `abliterate` 是被去掉安全对齐的版本（"abliterated" 就是
+#   "ablate refusal" 的意思）—— 它们会不加约束地输出内容，
+#   用在法律咨询上既可能给出越界建议，也与本项目的免责口径冲突。
+#   这里按名称关键字排除，不写死具体 tag（不同量化档名字会变）。
+BANNED_MODEL_PATTERNS: list[str] = [
+    m.strip().lower()
+    for m in os.getenv(
+        "LEGAL_BANNED_MODELS",
+        "abliterated,abliterate,uncensored,uncensor",
+    ).split(",")
+    if m.strip()
+]
+
 # 推理参数：num_ctx 越大越吃内存，8192 是 16GB 机器的舒适值
 NUM_CTX = int(os.getenv("LEGAL_NUM_CTX", "8192"))
 # 单次生成上限（token）。这是**上限不是目标** —— 模型自然收尾时用不到，

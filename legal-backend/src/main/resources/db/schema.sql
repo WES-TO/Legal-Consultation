@@ -124,3 +124,32 @@ CREATE TABLE IF NOT EXISTS feedback (
   KEY idx_fb_status (status),
   CONSTRAINT fk_fb_user FOREIGN KEY (username) REFERENCES users(username) ON DELETE CASCADE
 ) ENGINE=InnoDB COMMENT='用户反馈';
+
+-- ----------------------------------------------------------------------------
+-- 法律智能体对话记录。按用户隔离；每日配额按 role='user' 的当日条数统计。
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS chat_message (
+  id          BIGINT       NOT NULL AUTO_INCREMENT,
+  username    VARCHAR(64)  NOT NULL COMMENT '归属用户',
+  role        VARCHAR(16)  NOT NULL COMMENT 'user / assistant',
+  content     TEXT         NOT NULL COMMENT '消息正文',
+  deleted     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '用户已删除（软删除：用户看不到，管理端仍可见并划线）',
+  created_at  DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (id),
+  KEY idx_chat_user_time (username, created_at),
+  CONSTRAINT fk_chat_user FOREIGN KEY (username) REFERENCES users(username) ON DELETE CASCADE
+) ENGINE=InnoDB COMMENT='法律智能体对话记录';
+
+-- ----------------------------------------------------------------------------
+-- 智能体每日配额。★ **独立于 chat_message**：配额是"发生过多少次提问"的事实，
+-- 不能因为用户点「清空对话」把消息删了就归零 —— 那样清空一下就能绕过限额。
+-- 主键 (username, usage_date) 天然保证"每人每天一行"，不同用户互不影响。
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS agent_quota (
+  username   VARCHAR(64) NOT NULL COMMENT '用户',
+  usage_date DATE        NOT NULL COMMENT '日期',
+  used_count INT         NOT NULL DEFAULT 0 COMMENT '当天已用次数',
+  updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (username, usage_date),
+  CONSTRAINT fk_quota_user FOREIGN KEY (username) REFERENCES users(username) ON DELETE CASCADE
+) ENGINE=InnoDB COMMENT='法律智能体每日配额';

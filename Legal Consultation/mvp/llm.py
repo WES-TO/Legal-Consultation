@@ -205,13 +205,22 @@ def catalog() -> list[dict]:
     #   而且是那种"点了没反应"的失败（看不到原因）。
     skip = {config.EMBED_MODEL, config.EMBED_MODEL.split(":")[0]}
 
+    # ★ 禁用的模型（去安全对齐的 abliterated 等）一并排除。
+    #   它们装在 Ollama 里就会被 /api/tags 认出来，但**不该出现在下拉里** ——
+    #   法律场景下模型必须有稳定的拒绝能力，去掉对齐的版本跑出什么都不奇怪。
+    banned = [p for p in getattr(config, "BANNED_MODEL_PATTERNS", []) if p]
+
+    def _is_banned(name: str) -> bool:
+        low = name.lower()
+        return any(p in low for p in banned)
+
     # ★ 两个来源并起来去重，缺一不可：
     #   · config.LOCAL_MODELS —— 声明式的档位清单（保证 Ollama 没跑时
     #     **下拉里仍然看得见本地档**）；
     #   · Ollama /api/tags —— 实况（保证装了清单外的模型也认得出来）。
     local: list[str] = []
     for m in list(config.LOCAL_MODELS) + sorted(installed):
-        if m.split(":")[0] in skip or m in local:
+        if m.split(":")[0] in skip or m in local or _is_banned(m):
             continue
         local.append(m)
 

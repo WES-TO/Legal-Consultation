@@ -12,6 +12,8 @@ import {
   adminReports, adminSetOwner, adminDeleteReport, adminRestoreReport,
   adminAudit, adminModels, adminHealth, adminNorms,
   adminFavorites, adminFeedback, adminHandleFeedback,
+  adminAgentChats, adminDeleteAgentChat, adminClearAgentChats, adminResetAgentQuota,
+  type AdminChatItem,
 } from '@/api/client'
 import { currentUser } from '@/api/auth'
 import type {
@@ -29,6 +31,7 @@ const navs = [
   { id: 'norms', idx: '七', label: '法条库治理' },
   { id: 'favorites', idx: '八', label: '收藏管理' },
   { id: 'feedback', idx: '九', label: '反馈管理' },
+  { id: 'agent', idx: '十', label: '法宝管理' },
 ]
 
 function go(id: string) {
@@ -240,10 +243,93 @@ async function replyFb(row: FeedbackRow) {
   } catch { /* 取消 */ }
 }
 
+// ---- 十、法宝管理 ----
+const agentItems = ref<AdminChatItem[]>([])
+const agentTotal = ref(0)
+const agentQuota = ref<Array<{ username: string; used: number }>>([])
+const agentFilter = ref('')
+/** 当前列表里被用户软删的条数（用于提示"共 N 条，其中 X 条已删"） */
+const agentDeletedCount = computed(() => agentItems.value.filter((x) => !!x.deleted).length)
+
+/** 点击某行看完整一轮问答（列表里只显示截断内容，这里是全文） */
+const chatDetail = ref<{ q: string; a: string; user: string; time: string; deleted: boolean } | null>(null)
+const chatDetailVisible = ref(false)
+function openAgentChat(row: AdminChatItem) {
+  const list = agentItems.value
+  const idx = list.findIndex((x) => x.id === row.id)
+  let q = ''
+  let a = ''
+  if (row.role === 'user') {
+    q = row.content
+    // 列表是 id 倒序：回答的 id 更大 → 在数组里更靠前
+    for (let i = idx - 1; i >= 0; i--) {
+      const x = list[i]
+      if (x.username !== row.username) continue
+      if (x.role === 'assistant') { a = x.content; break }
+      if (x.role === 'user') break // 中间又夹了一个提问，说明这一轮的回答缺失
+    }
+  } else {
+    a = row.content
+    for (let i = idx + 1; i < list.length; i++) {
+      const x = list[i]
+      if (x.username !== row.username) continue
+      if (x.role === 'user') { q = x.content; break }
+      if (x.role === 'assistant') break
+    }
+  }
+  chatDetail.value = { q, a, user: row.username, time: fmt(row.created_at), deleted: !!row.deleted }
+  chatDetailVisible.value = true
+}
+async function loadAgent() {
+  try {
+    const d = await adminAgentChats(agentFilter.value.trim() || undefined, 200)
+    agentItems.value = d.items
+    agentTotal.value = d.total
+    agentQuota.value = d.quotaToday
+  } catch (e) { ElMessage.error((e as Error).message) }
+}
+async function delAgentChat(row: AdminChatItem) {
+  try {
+    await ElMessageBox.confirm('删除这条对话记录？不可恢复。', '删除记录', {
+      type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消',
+    })
+  } catch { return }
+  try {
+    await adminDeleteAgentChat(row.id)
+    agentItems.value = agentItems.value.filter((x) => x.id !== row.id)
+    agentTotal.value = Math.max(0, agentTotal.value - 1)
+    ElMessage.success('已删除')
+  } catch (e) { ElMessage.error((e as Error).message) }
+}
+async function clearAgentUser(username: string) {
+  try {
+    await ElMessageBox.confirm(`清空「${username}」的全部对话记录？配额不会被退还。`, '清空某用户记录', {
+      type: 'warning', confirmButtonText: '清空', cancelButtonText: '取消',
+    })
+  } catch { return }
+  try {
+    const r = await adminClearAgentChats(username)
+    ElMessage.success(`已清除 ${r.deleted} 条`)
+    await loadAgent()
+  } catch (e) { ElMessage.error((e as Error).message) }
+}
+async function resetAgentQuota(username: string) {
+  try {
+    await ElMessageBox.confirm(`把「${username}」今天的对话次数重置为 0？`, '重置配额', {
+      type: 'warning', confirmButtonText: '重置', cancelButtonText: '取消',
+    })
+  } catch { return }
+  try {
+    await adminResetAgentQuota(username)
+    ElMessage.success('已重置')
+    await loadAgent()
+  } catch (e) { ElMessage.error((e as Error).message) }
+}
+
 const LOADERS: Record<string, () => Promise<void>> = {
   overview: loadStats, users: loadUsers, reports: loadReports,
   audit: loadAudit, quota: loadModels, health: loadHealth, norms: loadNorms,
-  favorites: loadAdminFavorites, feedback: loadAdminFeedback,
+  favorites: loadAdminFavorites, feedback: loadAdminFeedback, agent: loadAgent,
 }
 function load(id: string) {
   const fn = LOADERS[id]
@@ -566,6 +652,73 @@ function isJudge(u: AdminUser): boolean {
             <el-empty v-if="!adminFbs.length" description="还没有用户反馈" />
           </div>
         </section>
+
+        <!-- 十、法宝管理 -->
+        <section v-show="page === 'agent'" class="panel">
+          <div class="panel-head">
+            <b>法宝管理</b>
+            <div class="tools">
+              <input v-model="agentFilter" class="sel" placeholder="按用户名筛选" style="width:150px" @keyup.enter="loadAgent" />
+              <button class="btn" @click="loadAgent">查询</button>
+              <button class="btn" @click="loadAgent">刷新</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <p class="hint mb">
+              共 {{ agentTotal }} 条对话记录<template v-if="agentDeletedCount">（其中 <b class="num">{{ agentDeletedCount }}</b> 条已被用户删除，划线显示）</template>。
+              配额每天每人 30 次，与记录分开计数。
+            </p>
+
+            <div v-if="agentQuota.length" class="quota-cloud">
+              <span class="hint">今日额度：</span>
+              <span v-for="q in agentQuota" :key="q.username" class="qchip">
+                <b class="num">{{ q.username }}</b>
+                <span class="num">{{ q.used }}/30</span>
+                <button class="mini" title="重置为 0" @click="resetAgentQuota(q.username)">重置</button>
+                <button class="mini" title="清空该用户记录" @click="clearAgentUser(q.username)">清空</button>
+              </span>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th style="width:60px">#</th><th style="width:110px">用户</th><th style="width:70px">角色</th><th>内容</th><th style="width:130px">时间</th><th style="width:60px">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="row in agentItems" :key="row.id" :class="{ 'is-deleted': row.deleted }" class="clickable" @click="openAgentChat(row)">
+                    <td class="num">{{ row.id }}</td>
+                    <td class="num">{{ row.username }}</td>
+                    <td>
+                      <span class="chip" :style="row.role === 'user' ? '' : 'color:var(--ink-3)'">{{ row.role === 'user' ? '提问' : '回答' }}</span>
+                      <span v-if="row.deleted" class="chip del-tag">用户已删</span>
+                    </td>
+                    <td class="agent-cell" :class="{ strike: row.deleted }">{{ row.content }}</td>
+                    <td class="num">{{ fmt(row.created_at) }}</td>
+                    <td><button class="mini" @click.stop="delAgentChat(row)">删除</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <el-empty v-if="!agentItems.length" description="还没有对话记录" />
+          </div>
+        </section>
+
+        <!-- 查看完整一轮问答 -->
+        <el-dialog v-model="chatDetailVisible" title="对话全文" width="min(720px, 94vw)" align-center>
+          <template v-if="chatDetail">
+            <div class="detail-meta">
+              <span class="num">{{ chatDetail.user }}</span>
+              <span class="num">{{ chatDetail.time }}</span>
+              <span v-if="chatDetail.deleted" class="chip del-tag">用户已删除</span>
+            </div>
+            <div class="detail-block">
+              <div class="detail-label">用户提问</div>
+              <div class="detail-body">{{ chatDetail.q || '（这一轮的问题不存在或已被删除）' }}</div>
+            </div>
+            <div class="detail-block">
+              <div class="detail-label">法宝回答</div>
+              <div class="detail-body">{{ chatDetail.a || '（这一轮没有回答，可能当时调用失败）' }}</div>
+            </div>
+          </template>
+        </el-dialog>
       </main>
     </div>
 
@@ -678,6 +831,47 @@ h4 { font-size: var(--fs-base); font-weight: 600; margin: var(--sp-2) 0 var(--sp
 .fb-text { margin: var(--sp-2) 0; font-size: var(--fs-sm); line-height: 1.7; }
 .fb-reply { margin: var(--sp-2) 0; padding: var(--sp-2); background: var(--wash); border-left: 2px solid var(--ink); font-size: var(--fs-sm); }
 .fb-actions { display: flex; gap: var(--sp-2); }
+/* 法宝管理 */
+.quota-cloud { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-3); }
+.qchip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 8px; border: 1px solid var(--rule); border-radius: var(--r-2);
+  font-size: var(--fs-xs); background: var(--wash);
+}
+.mini {
+  font: inherit; font-size: var(--fs-xs); line-height: 18px; padding: 0 6px;
+  cursor: pointer; background: transparent; color: var(--ink-2);
+  border: 1px solid var(--rule-strong); border-radius: var(--r-1);
+}
+.mini:hover { border-color: var(--cinnabar); color: var(--cinnabar); }
+.agent-cell {
+  max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+/* 用户已删除的对话：整行淡化 + 内容划横线，一眼区分"还在用"和"用户删了" */
+tr.is-deleted > td { opacity: .55; }
+.agent-cell.strike { text-decoration: line-through; text-decoration-thickness: 1px; }
+.del-tag {
+  margin-left: 4px;
+  color: var(--cinnabar);
+  border-color: var(--cinnabar);
+}
+/* 可点击的行：给个手型，表示"点我开全文" */
+tr.clickable { cursor: pointer; }
+tr.clickable:hover > td { background: var(--wash); }
+/* 对话全文弹窗 */
+.detail-meta { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-3); font-size: var(--fs-xs); color: var(--ink-3); }
+.detail-block { margin-bottom: var(--sp-3); }
+.detail-label {
+  font-size: var(--fs-xs); color: var(--ink-3); margin-bottom: 4px;
+  letter-spacing: .04em;
+}
+.detail-body {
+  padding: var(--sp-3); border: 1px solid var(--rule); border-radius: var(--r-2);
+  background: var(--wash); font-size: var(--fs-sm); line-height: 1.85;
+  white-space: pre-wrap; word-break: break-word;
+  max-height: 40vh; overflow-y: auto;
+}
 /* 按钮：方角、细线、墨色主按钮，与设计稿一致 */
 .btn { font: inherit; font-size: var(--fs-xs); line-height: 22px; padding: 2px 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-2); background: var(--surface); color: var(--ink); cursor: pointer; white-space: nowrap; }
 .btn:hover { background: var(--wash); border-color: var(--ink-3); }

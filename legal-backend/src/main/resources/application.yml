@@ -25,6 +25,19 @@ spring:
     import: optional:file:./application-local.yml
 
 legal:
+  # ---- 法律智能体（自由对话，独立于 Python 分析管线）----
+  #   密钥从环境变量读（与 Python 侧同一个 DEEPSEEK_API_KEY）。
+  #   没配密钥时智能体不会启动失败，只是聊天接口回一句"未配置"。
+  agent:
+    base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+    api-key: ${DEEPSEEK_API_KEY:}
+    model: deepseek-chat
+    # 每人每天的对话次数上限。0 = 不限。这是智能体自己的配额，
+    # 与全局云端熔断（LEGAL_DAILY_CLOUD_CALLS）互不影响。
+    daily-limit: 30
+    max-tokens: 1200
+    timeout-seconds: 60
+
   # ---- Python 分析服务（仅本机，不对外）----
   analysis-service: http://127.0.0.1:8000
 

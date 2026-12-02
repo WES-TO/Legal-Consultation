@@ -5,9 +5,28 @@
  * ⚠️ 响应是**两层**的：`gateway` 是网关自己，`analysis` 是 Python 分析服务。
  * 必须先判 `analysis.ok` 再读字段，否则服务挂掉时这一页自己先崩。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 
 import { getHealth, type HealthResult } from '@/api/client'
+import * as auth from '@/api/auth'
+import { ANNOUNCEMENT_VERSION, ANNOUNCEMENT_USER, ANNOUNCEMENT_ADMIN } from '@/content/announcement'
+
+const MarkdownView = defineAsyncComponent(() => import('@/components/MarkdownView.vue'))
+
+/** 公告全文：管理员看管理端版（含「法宝管理」章节），其他人看用户端版 */
+const noticeBody = computed(() =>
+  auth.role.value === 'admin' ? ANNOUNCEMENT_ADMIN : ANNOUNCEMENT_USER,
+)
+/** 卡片上的一句话摘要：把 Markdown 标记剥掉取开头 */
+const noticeSummary = computed(() => {
+  const plain = noticeBody.value
+    .replace(/^>\s?/gm, '')
+    .replace(/[#*`|>_-]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.slice(0, 110) + (plain.length > 110 ? '…' : '')
+})
+const noticeViewOpen = ref(false)
 
 const h = ref<HealthResult | null>(null)
 const err = ref<string | null>(null)
@@ -66,6 +85,31 @@ onMounted(load)
       <span><b>服务正常</b><span class="hint"> 已就绪，可以开始分析。</span></span>
       <button class="btn" @click="load">刷新</button>
     </div>
+
+    <!-- 更新公告：不依赖分析服务是否正常 —— 服务挂了也应该能查公告 -->
+    <section class="panel">
+      <div class="panel-head">
+        <b>更新公告</b>
+        <span class="sub">当前版本 {{ ANNOUNCEMENT_VERSION }}</span>
+      </div>
+      <div class="panel-body">
+        <div
+          class="notice-brief"
+          role="button"
+          tabindex="0"
+          title="查看完整公告"
+          @click="noticeViewOpen = true"
+          @keydown.enter="noticeViewOpen = true"
+          @keydown.space.prevent="noticeViewOpen = true"
+        >
+          <div class="notice-head">
+            <span class="notice-title">乐宇法宝 {{ ANNOUNCEMENT_VERSION }} 更新公告</span>
+            <span class="notice-more">查看全文 →</span>
+          </div>
+          <p class="notice-sum">{{ noticeSummary }}</p>
+        </div>
+      </div>
+    </section>
 
     <el-alert v-if="err" type="warning" :closable="false" show-icon class="card">
       <template #title>分析服务暂时不可用，请稍后再试。</template>
@@ -129,20 +173,26 @@ onMounted(load)
           </p>
         </div>
       </section>
-
-      <!-- 已装模型（若有） -->
-      <section v-if="ollama?.models?.length" class="panel">
-        <div class="panel-head"><b>已安装模型</b></div>
-        <div class="panel-body">
-          <span v-for="m in ollama.models" :key="m" class="mtag">{{ m }}</span>
-        </div>
-      </section>
     </template>
 
     <!-- 分析服务不可用：只给一句友好提示，不再甩后端的技术异常与启动命令 -->
     <el-alert v-else-if="analysis && !analysis.ok" type="warning" :closable="false" show-icon class="card">
       <template #title>分析服务暂时不可用，请稍后再试。</template>
     </el-alert>
+
+    <!-- 公告全文 -->
+    <el-dialog
+      v-model="noticeViewOpen"
+      :title="`乐宇法宝 ${ANNOUNCEMENT_VERSION} 更新公告`"
+      width="min(680px, 94vw)"
+      align-center
+      append-to-body
+      class="notice-dialog"
+    >
+      <div class="notice-full">
+        <MarkdownView :source="noticeBody" />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -201,4 +251,40 @@ onMounted(load)
   .grid-two { grid-template-columns: 1fr; }
   .info-row { grid-template-columns: 1fr; gap: var(--sp-1); }
 }
+/* ---- 更新公告卡片 ---- */
+.notice-brief {
+  cursor: pointer;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--cinnabar);
+  border-radius: var(--r-2);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface);
+  transition: background .15s, border-color .15s;
+}
+.notice-brief:hover { background: var(--wash); border-color: var(--rule-strong); }
+.notice-brief:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.notice-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); }
+.notice-title { font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }
+.notice-more { font-size: var(--fs-xs); color: var(--cinnabar); white-space: nowrap; }
+.notice-sum {
+  margin: 6px 0 0; font-size: var(--fs-xs); color: var(--ink-3); line-height: 1.7;
+}
+
+/* 公告全文弹窗：与 App.vue 的更新公告同一套排版 */
+.notice-full { max-height: 62vh; overflow-y: auto; padding-right: 4px; }
+.notice-full :deep(h1) { display: none; }
+.notice-full :deep(h2) {
+  font-size: var(--fs-md); margin: 18px 0 8px;
+  padding-bottom: 4px; border-bottom: 1px solid var(--rule);
+}
+.notice-full :deep(h2:first-of-type) { margin-top: 4px; }
+.notice-full :deep(p), .notice-full :deep(li) { font-size: var(--fs-sm); line-height: 1.85; }
+.notice-full :deep(table) { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: var(--fs-xs); }
+.notice-full :deep(th), .notice-full :deep(td) { border: 1px solid var(--rule); padding: 6px 8px; text-align: left; vertical-align: top; }
+.notice-full :deep(th) { background: var(--wash); font-weight: 600; }
+.notice-full :deep(blockquote) {
+  margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--rule-strong);
+  color: var(--ink-3); font-size: var(--fs-xs); background: var(--wash);
+}
+.notice-full :deep(hr) { border: none; border-top: 1px solid var(--rule); margin: 14px 0; }
 </style>

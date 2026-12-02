@@ -88,3 +88,72 @@ function parseBlock(raw: string): StageEvent | null {
     return null
   }
 }
+
+/** 法宝流式事件：增量文本 / 结束（带配额）/ 错误 */
+export interface AgentStreamEvent {
+  delta?: string
+  done?: boolean
+  used?: number
+  dailyLimit?: number
+  remaining?: number | null
+  error?: string
+  message?: string
+}
+
+/**
+ * 法宝流式对话。
+ *
+ * 后端发的每一帧都是 `data: {json}\n\n`，没有 event: 名 —— 用 json 里有没有
+ * delta / done / error 来区分，比多一路事件名更省事。
+ *
+ * ★ 多字节字符会被切在 chunk 边界上，必须用 `decode(value, {stream:true})`，
+ *   否则中文会出现乱码（一次读到一个半个汉字）。
+ */
+export async function streamAgentChat(
+  message: string,
+  onEvent: (e: AgentStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch('/api/v1/agent/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ message }),
+    signal,
+  })
+
+  if (!res.ok) {
+    if (res.status === 401) onUnauthorized()
+    let msg = `请求失败：HTTP ${res.status}`
+    try {
+      msg = ((await res.json()) as ApiErrorPayload).message ?? msg
+    } catch { /* 非 JSON 就用状态码 */ }
+    throw new Error(msg)
+  }
+  if (!res.body) throw new Error('没有响应体，无法读取回复流')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buf = ''
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+
+    let sep: { index: number; length: number } | null
+    while ((sep = findSeparator(buf))) {
+      const raw = buf.slice(0, sep.index)
+      buf = buf.slice(sep.index + sep.length)
+      const data = raw.split(/\r?\n/)
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).trimStart())
+        .join('\n')
+      if (!data) continue
+      try {
+        onEvent(JSON.parse(data) as AgentStreamEvent)
+      } catch {
+        console.warn('[sse] 无法解析法宝事件：', data)
+      }
+    }
+  }
+}

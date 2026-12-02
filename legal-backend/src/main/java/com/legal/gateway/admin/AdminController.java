@@ -64,12 +64,14 @@ public class AdminController {
     private final ReportMetaStore metaStore;
     private final ObjectProvider<com.legal.gateway.db.ReportRepository> reports;
     private final ObjectProvider<com.legal.gateway.db.UserFeatureRepository> features;
+    private final ObjectProvider<com.legal.gateway.db.ChatRepository> chats;
 
     public AdminController(ObjectProvider<DbAuthService> dbAuth, AuthProperties auth,
                            LegalProperties props, ObjectMapper mapper,
                            AnalysisProxy proxy, ReportMetaStore metaStore,
                            ObjectProvider<com.legal.gateway.db.ReportRepository> reports,
-                           ObjectProvider<com.legal.gateway.db.UserFeatureRepository> features) {
+                           ObjectProvider<com.legal.gateway.db.UserFeatureRepository> features,
+                           ObjectProvider<com.legal.gateway.db.ChatRepository> chats) {
         this.dbAuth = dbAuth;
         this.auth = auth;
         this.props = props;
@@ -78,6 +80,14 @@ public class AdminController {
         this.metaStore = metaStore;
         this.reports = reports;
         this.features = features;
+        this.chats = chats;
+    }
+
+    /** 法宝相关仓库（表未就绪则 null）。 */
+    private com.legal.gateway.db.ChatRepository chatRepo() {
+        if (chats == null) return null;
+        var r = chats.getIfAvailable();
+        return r != null && r.tableReady() ? r : null;
     }
 
     private com.legal.gateway.db.ReportRepository reportRepo() {
@@ -435,6 +445,65 @@ public class AdminController {
         if (reply.length() > 1000) reply = reply.substring(0, 1000);
         f.updateFeedback(id, status, reply);
         return ResponseEntity.ok(Map.of("id", id, "status", status, "reply", reply));
+    }
+
+    // ========== 法宝治理 ==========
+
+    /**
+     * 查看用户与法宝的对话记录。{@code username} 为空 = 全部用户。
+     * 同时返回各用户今日配额，方便一并展示。
+     */
+    @GetMapping("/agent/chats")
+    public ResponseEntity<?> agentChats(HttpServletRequest req,
+                                        @RequestParam(required = false) String username,
+                                        @RequestParam(required = false) Integer limit) {
+        ResponseEntity<String> denied = requireAdmin(req);
+        if (denied != null) return error(HttpStatus.FORBIDDEN, denied.getBody());
+        var c = chatRepo();
+        if (c == null) return error(HttpStatus.SERVICE_UNAVAILABLE, "法宝功能暂不可用");
+        java.time.LocalDate today = java.time.LocalDate.now();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", c.listAll(username, limit == null ? 200 : limit));
+        out.put("total", c.countAll());
+        out.put("quotaToday", c.todayByUser(today));
+        out.put("filter", username == null ? "" : username);
+        return ResponseEntity.ok(out);
+    }
+
+    /** 删除单条对话记录。 */
+    @DeleteMapping("/agent/chats/{id}")
+    public ResponseEntity<?> deleteAgentChat(@PathVariable long id, HttpServletRequest req) {
+        ResponseEntity<String> denied = requireAdmin(req);
+        if (denied != null) return error(HttpStatus.FORBIDDEN, denied.getBody());
+        var c = chatRepo();
+        if (c == null) return error(HttpStatus.SERVICE_UNAVAILABLE, "法宝功能暂不可用");
+        int n = c.deleteById(id);
+        return ResponseEntity.ok(Map.of("id", id, "deleted", n > 0));
+    }
+
+    /** 清空指定用户的全部对话记录（不动该用户的配额）。 */
+    @DeleteMapping("/agent/chats")
+    public ResponseEntity<?> clearAgentChats(HttpServletRequest req,
+                                             @RequestParam String username) {
+        ResponseEntity<String> denied = requireAdmin(req);
+        if (denied != null) return error(HttpStatus.FORBIDDEN, denied.getBody());
+        var c = chatRepo();
+        if (c == null) return error(HttpStatus.SERVICE_UNAVAILABLE, "法宝功能暂不可用");
+        if (username == null || username.isBlank()) return error(HttpStatus.BAD_REQUEST, "缺少用户名");
+        int n = c.deleteByUser(username.trim());
+        return ResponseEntity.ok(Map.of("username", username.trim(), "deleted", n));
+    }
+
+    /** 重置某用户今天的配额（运维/演示用）。**不改历史记录**。 */
+    @PostMapping("/agent/quota/{username}/reset")
+    public ResponseEntity<?> resetAgentQuota(@PathVariable String username, HttpServletRequest req) {
+        ResponseEntity<String> denied = requireAdmin(req);
+        if (denied != null) return error(HttpStatus.FORBIDDEN, denied.getBody());
+        var c = chatRepo();
+        if (c == null) return error(HttpStatus.SERVICE_UNAVAILABLE, "法宝功能暂不可用");
+        java.time.LocalDate today = java.time.LocalDate.now();
+        c.resetQuota(username, today);
+        return ResponseEntity.ok(Map.of("username", username, "used", c.quotaOf(username, today)));
     }
 
     // ========== 五、额度与模型 / 六、服务健康：转发 Python ==========

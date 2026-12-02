@@ -1,14 +1,63 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { whoami, logout } from '@/api/client'
 import { useAnalysisStore } from '@/stores/analysis'
 import * as auth from '@/api/auth'
+import AgentPet from '@/components/AgentPet.vue'
+import AgentPanel from '@/components/AgentPanel.vue'
+import { ANNOUNCEMENT_VERSION, ANNOUNCEMENT_USER, ANNOUNCEMENT_ADMIN } from '@/content/announcement'
 
 const route = useRoute()
 const router = useRouter()
 const analysis = useAnalysisStore()
+/** 智能体会话抽屉是否打开 */
+const agentOpen = ref(false)
+
+/**
+ * 更新公告弹窗。
+ * ★ 两份内容：管理员看到管理端版（含「法宝管理」章节），其他人看用户端版。
+ * ★ 已读按「版本 + 端」分别记录 —— 同一浏览器里管理员看完，换普通账号登录
+ *   仍应该看到用户端那份（内容不一样）。
+ * ★ 与免责弹窗错开：免责更重要，等它关掉再弹公告，避免两个遮罩叠在一起。
+ */
+const MarkdownView = defineAsyncComponent(() => import('@/components/MarkdownView.vue'))
+const updateOpen = ref(false)
+const updateBody = ref('')
+/** 用户是否勾选了"本次公告不再弹出"。**只有勾选才记住** —— 默认每次登录都弹。 */
+const updateNoMore = ref(false)
+
+function updateSeenKey(): string {
+  // ★ 按「具体用户」记，不是按角色记：同一个浏览器上 A 勾了"不再弹出"，
+  //   B 登录时必须照样弹 —— 公告是给每个人看的，不是给"这类人"看的。
+  //   username 参与 key，天然把每个人分开；再加角色，是因为管理员看到的是
+  //   另一份内容（含「法宝管理」），账号角色若被调整也应重新弹一次。
+  const u = auth.currentUser.value || 'anon'
+  const r = auth.role.value === 'admin' ? 'admin' : 'user'
+  // -opt2：旧版按角色记的已读数据作废（那是"点一次就不再弹"的老逻辑）
+  return `legal-update-seen-${ANNOUNCEMENT_VERSION}-${u}-${r}-opt2`
+}
+
+function maybeShowUpdate() {
+  if (!auth.currentUser.value) return          // 未登录不弹
+  if (updateOpen.value) return                 // 已经弹着，别重复触发
+  try {
+    if (localStorage.getItem(updateSeenKey()) === '1') return   // 主动勾选过"不再弹出"
+  } catch { /* 隐私模式读不到就当没看过，弹一次也无妨 */ }
+  updateNoMore.value = false                   // 每次弹出都从"未勾选"开始
+  updateBody.value = auth.role.value === 'admin' ? ANNOUNCEMENT_ADMIN : ANNOUNCEMENT_USER
+  updateOpen.value = true
+}
+
+function closeUpdate() {
+  // ★ 只有勾了"本次公告不再弹出"才写已读记录；不勾就留空，下次登录继续弹。
+  if (updateNoMore.value) {
+    try { localStorage.setItem(updateSeenKey(), '1') } catch { /* 存不进去下次再弹 */ }
+  }
+  updateOpen.value = false
+}
+
 
 /**
  * 免责声明正文。**只此一份。**
@@ -27,6 +76,19 @@ const DISCLAIMER =
 
 /** 开屏免责弹窗是否可见。默认 true —— 每次打开页面都要过一遍。 */
 const noticeOpen = ref(true)
+
+// 免责关掉之后再考虑公告（两个遮罩不能叠在一起）
+watch(noticeOpen, (v) => { if (!v) maybeShowUpdate() })
+
+/**
+ * ★ 登录成功后也要考虑公告。
+ *   之前的错：只在"关掉免责声明"那一刻检查一次 —— 而用户往往是先关免责、
+ *   再去登录，等登录成功时那次检查早就过了且当时还没身份，于是公告永远不弹。
+ *   这里盯住身份从空变成有值的瞬间补一次。
+ */
+watch(() => auth.currentUser.value, (u) => {
+  if (u && !noticeOpen.value) maybeShowUpdate()
+})
 
 const navs = [
   { path: '/consult', label: '法律咨询' },
@@ -101,6 +163,9 @@ onMounted(async () => {
   } finally {
     // 探测结束必须放行路由守卫，否则会卡在守卫里
     auth.markBootstrapped()
+    // ★ 兜底：用户可能在 whoami 返回之前就把免责弹窗关掉了，
+    //   那时 maybeShowUpdate 因为拿不到身份而提前返回。这里补一次。
+    if (!noticeOpen.value) maybeShowUpdate()
   }
 })
 
@@ -166,6 +231,15 @@ async function submitUnlock() {
       <!-- 用普通 router-link 而不是 el-menu：默认的蓝色下划线是最后一处
            与「卷宗纸本」冲突的元素，而且这里本来也不需要菜单组件的能力 -->
       <nav class="nav">
+        <!-- 「法宝」：智能体入口，放在最左侧（法律咨询之前）。不是路由，点它拉开抽屉。 -->
+        <button
+          v-if="!!me"
+          type="button"
+          class="nav-link nav-agent"
+          :class="{ 'is-active': agentOpen }"
+          title="法宝 · 法律智能助手"
+          @click="agentOpen = true"
+        >法宝</button>
         <router-link
           v-for="n in navs"
           :key="n.path"
@@ -205,6 +279,12 @@ async function submitUnlock() {
     <el-main :class="isLoginPage ? 'app-main-login' : 'app-main'">
       <router-view />
     </el-main>
+
+    <!-- 法律智能体：桌宠 + 侧边会话。登录后才显示（未登录没有身份，接口会 401）。 -->
+    <template v-if="!isLoginPage && !!me">
+      <AgentPet @open="agentOpen = true" />
+      <AgentPanel v-model="agentOpen" />
+    </template>
 
     <el-footer v-if="!isLoginPage" class="app-footer">
       <!--
@@ -255,6 +335,27 @@ async function submitUnlock() {
       </ul>
       <template #footer>
         <el-button type="primary" @click="noticeOpen = false">我已阅读并知悉</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- ─────────── 更新公告（版本变了才弹一次；两端内容不同） ─────────── -->
+    <el-dialog
+      v-model="updateOpen"
+      :title="`乐宇法宝 ${ANNOUNCEMENT_VERSION} 更新公告`"
+      width="min(680px, 94vw)"
+      align-center
+      :close-on-click-modal="false"
+      append-to-body
+      class="update-dialog"
+    >
+      <div class="update-body">
+        <MarkdownView :source="updateBody" />
+      </div>
+      <template #footer>
+        <div class="update-foot">
+          <el-checkbox v-model="updateNoMore" class="no-more">本次公告不再弹出</el-checkbox>
+          <el-button type="primary" @click="closeUpdate">我知道了</el-button>
+        </div>
       </template>
     </el-dialog>
 
@@ -350,6 +451,29 @@ async function submitUnlock() {
   font-weight: 600;
   border-bottom-color: var(--ink);
 }
+/* 「法宝」是个按钮不是链接：清掉按钮默认外观，用朱砂圆点做标识，
+   让人一眼看出它和旁边的页面导航"不是一类东西"。 */
+.nav-agent {
+  font: inherit;
+  font-size: var(--fs-sm);
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  color: var(--ink-3);
+  padding: 0 0 2px;
+  position: relative;
+}
+.nav-agent::before {
+  content: '';
+  display: inline-block;
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--cinnabar);
+  margin-right: 5px;
+  vertical-align: 2px;
+}
+.nav-agent:hover { color: var(--cinnabar); }
+.nav-agent.is-active { color: var(--cinnabar); border-bottom-color: var(--cinnabar); }
 /* 身份指示。刻意做成**按钮**（可点开解锁框），但长得像状态而非操作 ——
    用文字色和一个小圆点区分两态，不用颜色功能色：
    朱砂在这里会被读成"出错了"，而"还没解锁"不是错误，是流程的起点。 */
@@ -497,4 +621,37 @@ async function submitUnlock() {
     padding-right: var(--sp-4);
   }
 }
+/* 更新公告正文：限高滚动，表格不被挤窄 */
+.update-body {
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+/* 底栏：勾选框靠左、"我知道了"靠右 */
+.update-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+.update-foot .no-more { font-size: var(--fs-xs); color: var(--ink-3); }
+.update-body :deep(h1) { display: none; }        /* 弹窗标题已有，避免重复 */
+.update-body :deep(h2) {
+  font-size: var(--fs-md);
+  margin: 18px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+}
+.update-body :deep(h2:first-of-type) { margin-top: 4px; }
+.update-body :deep(p),
+.update-body :deep(li) { font-size: var(--fs-sm); line-height: 1.85; }
+.update-body :deep(table) { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: var(--fs-xs); }
+.update-body :deep(th),
+.update-body :deep(td) { border: 1px solid var(--rule); padding: 6px 8px; text-align: left; vertical-align: top; }
+.update-body :deep(th) { background: var(--wash); font-weight: 600; }
+.update-body :deep(blockquote) {
+  margin: 8px 0; padding: 6px 12px; border-left: 3px solid var(--rule-strong);
+  color: var(--ink-3); font-size: var(--fs-xs); background: var(--wash);
+}
+.update-body :deep(hr) { border: none; border-top: 1px solid var(--rule); margin: 14px 0; }
 </style>

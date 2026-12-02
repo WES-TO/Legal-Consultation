@@ -435,3 +435,64 @@ export function adminFeedback(): Promise<{ items: FeedbackItem[]; total: number 
 export function adminHandleFeedback(id: number, status: string, reply: string): Promise<{ id: number; status: string; reply: string }> {
   return patchApi(`/api/v1/admin/feedback/${id}`, { status, reply })
 }
+
+// ---- 法律智能体（侧边抽屉）----
+export interface AgentMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  created_at: string
+}
+export interface AgentState {
+  configured: boolean
+  dailyLimit: number
+  used: number
+  remaining: number | null
+  messages: AgentMessage[]
+}
+export function agentState(): Promise<AgentState> {
+  return get('/api/v1/agent/state')
+}
+export function agentChat(message: string): Promise<{ reply: string; used: number; dailyLimit: number; remaining: number | null }> {
+  return post('/api/v1/agent/chat', { message })
+}
+export function agentClear(): Promise<{ cleared: boolean }> {
+  return del('/api/v1/agent/history')
+}
+/** 删除自己的单条对话（后端会连带删掉该轮回答） */
+export function agentDeleteOne(id: number): Promise<{ id: number; deleted: number }> {
+  return del(`/api/v1/agent/history/${id}`)
+}
+
+// ---- 管理端：法宝治理 ----
+export interface AdminChatItem {
+  id: number
+  username: string
+  role: 'user' | 'assistant'
+  content: string
+  /** 用户是否已删除（软删除）。管理端仍可见，界面划线标注。 */
+  deleted: number | boolean
+  created_at: string
+}
+export interface AdminAgentData {
+  items: AdminChatItem[]
+  total: number
+  quotaToday: Array<{ username: string; used: number }>
+  filter: string
+}
+export function adminAgentChats(username?: string, limit?: number): Promise<AdminAgentData> {
+  const p = new URLSearchParams()
+  if (username) p.set('username', username)
+  if (limit) p.set('limit', String(limit))
+  const qs = p.toString()
+  return get(`/api/v1/admin/agent/chats${qs ? `?${qs}` : ''}`)
+}
+export function adminDeleteAgentChat(id: number): Promise<{ id: number; deleted: boolean }> {
+  return del(`/api/v1/admin/agent/chats/${id}`)
+}
+export function adminClearAgentChats(username: string): Promise<{ username: string; deleted: number }> {
+  return del(`/api/v1/admin/agent/chats?username=${encodeURIComponent(username)}`)
+}
+export function adminResetAgentQuota(username: string): Promise<{ username: string; used: number }> {
+  return post(`/api/v1/admin/agent/quota/${encodeURIComponent(username)}/reset`, {})
+}
