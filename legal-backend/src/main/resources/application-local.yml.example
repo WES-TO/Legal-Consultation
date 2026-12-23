@@ -1,0 +1,27 @@
+# 复制本文件到 legal-backend/application-local.yml（已加入 .gitignore，不会提交到仓库）
+# Copy this file to legal-backend/application-local.yml (gitignored, never commit secrets).
+
+spring:
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/legal_consultation?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+    username: your_mysql_username
+    password: your_mysql_password
+
+legal:
+  # 「法宝」自由对话助手（可选，未配置时主三段论本地分析仍可正常启动）
+  agent:
+    base-url: https://api.deepseek.com
+    api-key: ${DEEPSEEK_API_KEY:}
+    model: deepseek-chat
+    daily-limit: 30
+
+  # 访问闸门与用户隔离
+  # 生成口令 SHA-256 哈希的方法：
+  #   cd legal-backend
+  #   mvn -q -DskipTests package
+  #   java -cp target/classes com.legal.gateway.auth.PassphraseHash "你的口令"
+  auth:
+    enabled: true
+    users:
+      "<sha256_hex_here>": "demo_user"
+    share-legacy-reports: false

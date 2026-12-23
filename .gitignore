@@ -43,3 +43,6 @@ Thumbs.db
 .idea/shelf/
 .idea/httpRequests/
 *.iml.bak
+
+# ---- 本地口令备忘（绝不提交到仓库）----
+法律访问口令.txt
