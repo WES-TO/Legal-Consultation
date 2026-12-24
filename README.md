@@ -25,6 +25,25 @@ flowchart LR
 
 ---
 
+## 界面预览
+
+| 法律咨询 | 报告详情（原文引用） |
+|---|---|
+| ![法律咨询页](docs/screenshots/consult.png) | ![报告详情页](docs/screenshots/report.png) |
+
+| 法条库探针（相关性打分与门槛） | 法条库浏览 |
+|---|---|
+| ![法条库探针](docs/screenshots/probe.png) | ![法条库浏览](docs/screenshots/norms.png) |
+
+<details>
+<summary>「法宝」对话助手（点击展开）</summary>
+
+<img src="docs/screenshots/assistant.png" alt="法宝对话助手" width="420" />
+
+</details>
+
+---
+
 ## 快速开始
 
 ### 1. 运行 Python 分析内核

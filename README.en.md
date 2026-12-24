@@ -25,6 +25,25 @@ flowchart LR
 
 ---
 
+## Screenshots
+
+| Consultation | Report (Verbatim Citations) |
+|---|---|
+| ![Consultation Page](docs/screenshots/consult.png) | ![Report Detail Page](docs/screenshots/report.png) |
+
+| Retrieval Score Probe | Statute Browser |
+|---|---|
+| ![Retrieval Probe](docs/screenshots/probe.png) | ![Statute Browser](docs/screenshots/norms.png) |
+
+<details>
+<summary>Floating Assistant ("FaBao") — Click to expand</summary>
+
+<img src="docs/screenshots/assistant.png" alt="FaBao Assistant" width="420" />
+
+</details>
+
+---
+
 ## Quick Start
 
 ### 1. Run the Python Analysis Core
